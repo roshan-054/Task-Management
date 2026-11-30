@@ -1689,10 +1689,19 @@ async function readSheetLink(url) {
   return parseDelimited(text);
 }
 
+// Remembers the last sheet link and start date on this device, so the next pull starts where the last one ended.
+const impPref = (k, v) => {
+  try { if (v === undefined) return localStorage.getItem('taskflow-import-' + k) || ''; localStorage.setItem('taskflow-import-' + k, v || ''); } catch {}
+  return '';
+};
+const isoAddDays = (iso, n) => { const d = new Date(iso + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+
 function openImport() {
   if (!canBulkImport()) return toast('Bulk import is turned off', 'Ask an admin to turn it on in Settings.', 'orange', icon.lock);
   let parsed = null;     // { rows, cols, headerFound }
   let platMap = {};      // squashed sheet name → 'id:<uuid>' | 'new:<name>' | ''
+  const excluded = new Set();  // rows unticked in the preview
+  let withDups = false, look = 'cards';
   const defaultTo = isManager() && location.hash === '#/assigned' ? '' : state.me.id;
   openSheet(`${sheetHead('Import tasks from a sheet')}
     <div class="sheet-body imp">
@@ -1708,6 +1717,11 @@ function openImport() {
       <div data-pane="link" hidden><div class="imp-link"><input class="input" id="imp-url" placeholder="https://docs.google.com/spreadsheets/d/…" inputmode="url">
         <button type="button" class="btn" id="imp-load">Load</button></div>
         <span class="small muted">The sheet must be shared as "Anyone with the link can view". The tab open in the link is read.</span></div>
+      <div class="row imp-range">
+        <div class="field"><label for="imp-from">Only rows from</label><input class="input" type="date" id="imp-from" value="${esc(impPref('from'))}"></div>
+        <div class="field"><label for="imp-till">Till <span class="muted" style="font-weight:400">(optional)</span></label><input class="input" type="date" id="imp-till"></div>
+      </div>
+      <span class="small muted imp-range-hint">Rows are picked by their Start Date (or End Date when there is no start date). Leave empty to take every row.</span>
       <div class="field"><label for="imp-to">Assign all tasks to</label>
         <select class="select" id="imp-to" ${isManager() ? '' : 'disabled'}>${assigneeOptions(defaultTo)}</select></div>
       <div id="imp-preview"></div>
@@ -1719,6 +1733,21 @@ function openImport() {
     </div>`, (ov) => {
     const err = $('#imp-error', ov), prev = $('#imp-preview', ov), go = $('#imp-go', ov);
     const assignee = () => person($('#imp-to', ov).value || '');
+    if (impPref('url')) $('#imp-url', ov).value = impPref('url');
+    // Which rows fall in the chosen dates, and which are already in TaskFlow.
+    const rowDay = (r) => r.start_date || r.due_date;
+    const classify = () => {
+      const from = $('#imp-from', ov).value, till = $('#imp-till', ov).value, a = assignee();
+      const have = new Set(state.tasks.filter((t) => t.assigned_to === a.id).map((t) => [squash(t.title), t.start_date || '', t.due_date || ''].join('|')));
+      parsed.rows.forEach((r, i) => {
+        r.i = i;
+        const d = rowDay(r);
+        r.outside = !!(from || till) && (!d || (from && d < from) || (till && d > till));
+        r.dup = !!a.id && have.has([squash(r.title), r.start_date || '', r.due_date || ''].join('|'));
+        r.take = !r.skip && !r.outside && (!r.dup || withDups) && !excluded.has(i);
+      });
+      return { from, till };
+    };
 
     $$('[data-src]', ov).forEach((b) => b.addEventListener('click', () => {
       $$('[data-src]', ov).forEach((x) => x.classList.toggle('active', x === b));
@@ -1732,7 +1761,7 @@ function openImport() {
       const existing = platformsFor(dept);
       const removed = state.platforms.filter((p) => dept && p.department_id === dept && p.archived);
       const counts = new Map();
-      parsed.rows.forEach((r) => { if (r.platform) counts.set(r.platform, (counts.get(r.platform) || 0) + 1); });
+      parsed.rows.forEach((r) => { if (r.platform && !r.outside) counts.set(r.platform, (counts.get(r.platform) || 0) + 1); });
       const names = [...counts.keys()].sort((a, b) => counts.get(b) - counts.get(a));
       const next = {}; const newOnes = [];
       names.forEach((name) => {
@@ -1757,17 +1786,34 @@ function openImport() {
       if (!parsed) { prev.innerHTML = ''; go.disabled = true; go.textContent = 'Import'; return; }
       if (!parsed.rows.length) { prev.innerHTML = `<div class="imp-empty">No task rows found. Make sure the copied range includes the Task Name column.</div>`; go.disabled = true; return; }
       const a = assignee();
+      const { from, till } = classify();
       const { dept, existing, names, counts } = buildPlatMap();
       const canNew = dept && canManagePlatforms(dept);
-      const use = parsed.rows.filter((r) => !r.skip);
+      const shown = parsed.rows.filter((r) => !r.outside);
+      const use = shown.filter((r) => r.take);
+      const outside = parsed.rows.length - shown.length, dups = shown.filter((r) => r.dup && !r.skip).length;
+      const card = (r) => {
+        const pr = prioOf(r.priority), st = statusOf(r.status);
+        const note = r.skip ? 'No task name, skipped' : r.dup ? 'Already in TaskFlow' : r.issues[0] || '';
+        return `<label class="imp-card ${r.take ? '' : 'off'} ${r.issues.length && !r.skip ? 'warn' : ''}" ${r.issues.length ? `title="${esc(r.issues.join(' · '))}"` : ''}>
+          <input type="checkbox" data-row="${r.i}" ${r.take ? 'checked' : ''} ${r.skip || (r.dup && !withDups) ? 'disabled' : ''} aria-label="Import row ${esc(r.n)}">
+          <div class="imp-card-top"><span class="imp-no">#${esc(r.n)}</span><span class="pill tone-${pr.tone}">${pr.label}</span>${platLabel(r, true)}<span class="pill dot tone-${st.tone}">${st.label}</span></div>
+          <b class="imp-card-title">${r.title ? esc(r.title) : '<span class="muted">(no task name)</span>'}</b>
+          <div class="imp-card-dates">${icon.cal(13)}${r.start_date ? `Start ${esc(fmtDate(r.start_date))}` : 'No start date'}<span>→</span>${r.due_date ? `Due ${esc(fmtDate(r.due_date))}` : 'No due date'}</div>
+          ${r.remark ? `<div class="imp-card-remark">${icon.chat(13)}<span>${esc(r.remark)}</span></div>` : ''}
+          ${note ? `<div class="imp-issue">${icon.alert(12)} ${esc(note)}</div>` : ''}
+        </label>`;
+      };
       const by = Object.fromEntries(STATUSES.map((s) => [s.id, use.filter((r) => r.status === s.id).length]));
-      const platLabel = (r) => {
-        if (!r.platform) return '<span class="muted">—</span>';
+      const platLabel = (r, chip) => {
+        if (!r.platform) return chip ? '' : '<span class="muted">—</span>';
         const v = platMap[squash(r.platform)] || '';
         const name = v.startsWith('id:') ? platformOf(v.slice(3))?.name : v.startsWith('new:') ? v.slice(4) : '';
         return name ? `<span class="plat-chip">${icon.tag(12)}${esc(name)}</span>${name !== r.platform ? `<small class="muted"> from "${esc(r.platform)}"</small>` : ''}` : `<span class="muted" title="Not matched">${esc(r.platform)} → none</span>`;
       };
       prev.innerHTML = `
+        ${outside ? `<div class="imp-note">${icon.cal(14)} ${outside} row${outside === 1 ? '' : 's'} ${from && till ? `outside ${esc(fmtDate(from))} – ${esc(fmtDate(till))}` : from ? `before ${esc(fmtDate(from))}` : `after ${esc(fmtDate(till))}`} left out.</div>` : ''}
+        ${dups ? `<label class="imp-note toggle"><input type="checkbox" id="imp-dups" ${withDups ? 'checked' : ''}><span>${dups} row${dups === 1 ? ' is' : 's are'} already in TaskFlow for this person and ${withDups ? 'will be added again' : 'will be skipped'}. Tick to import ${dups === 1 ? 'it' : 'them'} anyway.</span></label>` : ''}
         <div class="imp-sum"><b>${use.length} task${use.length === 1 ? '' : 's'} ready</b>${STATUSES.filter((s) => by[s.id]).map((s) => `<span class="pill dot tone-${s.tone}">${by[s.id]} ${esc(s.label.toLowerCase())}</span>`).join('')}
           ${parsed.headerFound ? '' : '<span class="small muted">No header row found, so the usual column order was used.</span>'}</div>
         ${use.length > IMPORT_MAX ? `<div class="imp-warn">${icon.alert(14)} Only ${IMPORT_MAX} rows can be imported at a time. Import the first ${IMPORT_MAX}, then the rest.</div>` : ''}
@@ -1783,24 +1829,30 @@ function openImport() {
               </select></div>`;
           }).join('')}
           ${!canNew && dept ? `<div class="small muted">Only ${esc(deptName(dept))}'s manager or an admin can add new platforms.</div>` : ''}</div>` : ''}
-        <div class="imp-table-wrap"><table class="lv imp-table"><thead><tr><th class="lv-n">#</th><th>Task</th><th>Platform</th><th>Priority</th><th>Start</th><th>Due</th><th>Status</th><th>Remark</th></tr></thead>
-          <tbody>${parsed.rows.slice(0, IMPORT_MAX + 50).map((r) => `<tr class="${r.skip ? 'skip' : ''} ${r.issues.length ? 'warn' : ''}" ${r.issues.length ? `title="${esc(r.issues.join(' · '))}"` : ''}>
-            <td class="lv-n">${esc(r.n)}</td>
-            <td class="lv-title"><span class="lv-t">${r.title ? esc(r.title) : '<span class="muted">(no task name, skipped)</span>'}</span>${r.issues.length && !r.skip ? `<span class="imp-issue">${icon.alert(12)} ${esc(r.issues[0])}</span>` : ''}</td>
+        <div class="imp-look"><div class="segmented"><button type="button" data-look="cards" class="${look === 'cards' ? 'active' : ''}">${icon.grid(14)} Cards</button><button type="button" data-look="table" class="${look === 'table' ? 'active' : ''}">${icon.rows(14)} Table</button></div>
+          <span class="small muted">Untick a card to leave that row out.</span></div>
+        ${look === 'cards' ? `<div class="imp-cards">${shown.slice(0, IMPORT_MAX + 50).map(card).join('') || '<div class="imp-empty">No rows in these dates.</div>'}</div>` : `<div class="imp-table-wrap"><table class="lv imp-table"><thead><tr><th class="lv-n">#</th><th>Task</th><th>Platform</th><th>Priority</th><th>Start</th><th>Due</th><th>Status</th><th>Remark</th></tr></thead>
+          <tbody>${shown.slice(0, IMPORT_MAX + 50).map((r) => `<tr class="${r.take ? '' : 'skip'} ${r.issues.length ? 'warn' : ''}" ${r.issues.length ? `title="${esc(r.issues.join(' · '))}"` : ''}>
+            <td class="lv-n"><input type="checkbox" data-row="${r.i}" ${r.take ? 'checked' : ''} ${r.skip || (r.dup && !withDups) ? 'disabled' : ''} aria-label="Import row ${esc(r.n)}"> ${esc(r.n)}</td>
+            <td class="lv-title"><span class="lv-t">${r.title ? esc(r.title) : '<span class="muted">(no task name, skipped)</span>'}</span>${r.dup && !r.skip ? `<span class="imp-issue">${icon.alert(12)} Already in TaskFlow</span>` : r.issues.length && !r.skip ? `<span class="imp-issue">${icon.alert(12)} ${esc(r.issues[0])}</span>` : ''}</td>
             <td>${platLabel(r)}</td>
             <td><span class="pill tone-${prioOf(r.priority).tone}">${prioOf(r.priority).label}</span></td>
             <td class="lv-date">${r.start_date ? esc(fmtDate(r.start_date)) : '<span class="muted">—</span>'}</td>
             <td class="lv-date">${r.due_date ? esc(fmtDate(r.due_date)) : '<span class="muted">—</span>'}</td>
             <td><span class="pill dot tone-${statusOf(r.status).tone}">${statusOf(r.status).label}</span></td>
-            <td class="imp-remark">${esc(r.remark)}</td></tr>`).join('')}</tbody></table></div>
+            <td class="imp-remark">${esc(r.remark)}</td></tr>`).join('')}</tbody></table></div>`}
         <p class="small muted" style="margin:6px 0 0">Completed rows keep the dates from the sheet, so they count on time in performance. ${a.id && a.id !== state.me.id ? `${esc(a.full_name)} gets one alert for the whole import.` : ''}</p>`;
       $$('[data-pmap]', prev).forEach((s) => s.addEventListener('change', () => { platMap[s.dataset.pmap] = s.value; render(); }));
+      $$('[data-row]', prev).forEach((c) => c.addEventListener('change', () => { if (c.checked) excluded.delete(+c.dataset.row); else excluded.add(+c.dataset.row); render(); }));
+      $$('[data-look]', prev).forEach((b) => b.addEventListener('click', () => { look = b.dataset.look; render(); }));
+      $('#imp-dups', prev)?.addEventListener('change', (e) => { withDups = e.target.checked; render(); });
       const n = Math.min(use.length, IMPORT_MAX);
       go.disabled = !n || !a.id;
       go.textContent = n ? `Import ${n} task${n === 1 ? '' : 's'}` : 'Import';
       if (!a.id) err.textContent = 'Choose who these tasks are for.';
     };
-    const take = (grid) => { parsed = readSheetRows(grid); render(); };
+    const take = (grid) => { parsed = readSheetRows(grid); excluded.clear(); render(); };
+    ['#imp-from', '#imp-till'].forEach((sel) => $(sel, ov).addEventListener('change', () => { if (parsed) render(); }));
     const fromText = () => { const t = $('#imp-paste', ov).value; if (t.trim()) take(parseDelimited(t)); else { parsed = null; render(); } };
     $('#imp-paste', ov).addEventListener('input', fromText);
     $('#imp-file', ov).addEventListener('change', async (e) => {
@@ -1819,7 +1871,7 @@ function openImport() {
     });
     const loadLink = async () => {
       const b = $('#imp-load', ov); b.disabled = true; b.textContent = 'Loading…';
-      try { take(await readSheetLink($('#imp-url', ov).value.trim())); } catch (ex) { parsed = null; render(); err.textContent = ex.message; }
+      try { take(await readSheetLink($('#imp-url', ov).value.trim())); impPref('url', $('#imp-url', ov).value.trim()); } catch (ex) { parsed = null; render(); err.textContent = ex.message; }
       b.disabled = false; b.textContent = 'Load';
     };
     $('#imp-load', ov).addEventListener('click', loadLink);
@@ -1828,7 +1880,9 @@ function openImport() {
 
     go.addEventListener('click', async () => {
       const a = assignee(); if (!a.id || !parsed) return;
-      const rows = parsed.rows.filter((r) => !r.skip).slice(0, IMPORT_MAX).map((r) => {
+      classify();
+      const picked = parsed.rows.filter((r) => r.take).slice(0, IMPORT_MAX);
+      const rows = picked.map((r) => {
         const v = r.platform && a.department_id ? platMap[squash(r.platform)] || '' : '';
         return { title: r.title, description: r.description || '', status: r.status, priority: r.priority, start_date: r.start_date, due_date: r.due_date,
           assigned_to: a.id, remark: r.remark || '', ...(v.startsWith('id:') ? { platform_id: v.slice(3) } : v.startsWith('new:') ? { platform_name: v.slice(4) } : {}) };
@@ -1836,6 +1890,9 @@ function openImport() {
       go.disabled = true; go.textContent = 'Importing…'; err.textContent = '';
       try {
         const res = await store.importTasks(rows);
+        // Next time, start the day after the newest row just imported.
+        const last = picked.map(rowDay).filter(Boolean).sort().pop();
+        if (last) impPref('from', isoAddDays(last, 1));
         await loadAll();
         closeSheet();
         toast(`Imported ${res.created} task${res.created === 1 ? '' : 's'}`, [a.id === state.me.id ? 'Added to your list.' : `Assigned to ${a.full_name}.`, res.platforms_created ? `${res.platforms_created} new platform${res.platforms_created === 1 ? '' : 's'} added.` : ''].filter(Boolean).join(' '), 'green', icon.check);

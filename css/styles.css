@@ -1573,3 +1573,23 @@ textarea.textarea { resize: none; overflow-y: hidden; transition: none; }
 .switch input:focus-visible + .slider { box-shadow: 0 0 0 3px var(--accent-soft); }
 .switch input:disabled { cursor: not-allowed; } .switch input:disabled + .slider { opacity: 0.5; }
 @media (max-width: 640px) { .page-head > #t-import, .page-head > #t-import + #t-export { width: auto; flex: 1 1 calc(50% - 8px); } }
+
+/* ---- Import: date range and card preview ---- */
+.imp-range-hint { margin-top: -8px; }
+.imp-note { display: flex; gap: 8px; align-items: center; padding: 9px 12px; border-radius: 10px; background: var(--surface-2); font-size: 13px; margin-bottom: 10px; }
+.imp-note svg { flex: none; color: var(--text-2); }
+.imp-note.toggle input { flex: none; }
+.imp-look { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+.imp-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: 10px; max-height: 50vh; overflow: auto; padding: 2px; margin-top: 10px; }
+.imp-card { position: relative; display: grid; gap: 7px; align-content: start; padding: 12px 12px 12px 14px; border-radius: 12px; background: var(--surface); box-shadow: var(--card-shadow); border-left: 3px solid var(--accent); cursor: pointer; transition: opacity 0.15s; }
+.imp-card.warn { border-left-color: var(--orange); }
+.imp-card.off { opacity: 0.45; border-left-color: var(--border-strong); }
+.imp-card > input { position: absolute; top: 12px; right: 12px; width: 16px; height: 16px; accent-color: var(--accent); }
+.imp-card-top { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; padding-right: 22px; }
+.imp-card-top .pill, .imp-card-top .plat-chip { font-size: 11px; }
+.imp-no { font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.imp-card-title { font-size: 14px; line-height: 1.35; overflow-wrap: anywhere; }
+.imp-card-dates { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 12px; color: var(--text-2); }
+.imp-card-remark { display: flex; gap: 5px; align-items: flex-start; font-size: 12px; color: var(--text-2); background: var(--surface-2); padding: 6px 8px; border-radius: 8px; }
+.imp-card-remark svg { flex: none; margin-top: 1px; }
+.imp-table .lv-n input { vertical-align: middle; margin-right: 4px; }
