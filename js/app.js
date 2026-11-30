@@ -113,6 +113,9 @@ const icon = {
   print: (s) => I('<path d="M7 9V4h10v5"/><rect x="4" y="9" width="16" height="8" rx="2"/><path d="M7 14h10v6H7z"/>', s),
   arrow: (s) => I('<path d="M7 17L17 7M9 7h8v8"/>', s),
   info: (s) => I('<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>', s),
+  gear: (s) => I('<circle cx="12" cy="12" r="3"/><path d="M12 2.5v2.2M12 19.3v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6"/><circle cx="12" cy="12" r="6.5"/>', s),
+  rows: (s) => I('<path d="M4 6h16M4 12h16M4 18h16"/>', s),
+  upload: (s) => I('<path d="M12 16V5M7 9.5l5-5 5 5M5 20h14"/>', s),
   user: (s) => I('<circle cx="12" cy="9" r="3.5"/><path d="M5.5 19.5c1-3 3.5-4.5 6.5-4.5s5.5 1.5 6.5 4.5"/><circle cx="12" cy="12" r="10"/>', s),
 };
 const NOTE_STYLE = {
@@ -128,6 +131,7 @@ const statusIcon = { not_started: icon.circle, in_progress: icon.play, on_hold: 
 // =====================================================================
 const state = {
   me: null, profiles: [], departments: [], teams: [], tasks: [], notifications: [], invitations: [], remarks: [], platforms: [], reminders: [], remindersReady: false, todos: [], notes: [], personalError: '',
+  settings: null,  // admin switches (migration 016); null until the database has them
   filter: { status: 'active', priority: 'all', platform: 'all', sort: 'due', q: '' },
   kpiSort: { key: 'score', dir: -1 },
 };
@@ -149,6 +153,15 @@ const platformsFor = (deptId, keepId = null) => state.platforms
 const canManagePlatforms = (deptId) => isAdmin() || (state.me?.role === 'manager' && state.me.department_id === deptId);
 const isManager = () => ['manager', 'admin'].includes(state.me?.role);
 const isAdmin = () => state.me?.role === 'admin';
+// Admin switches (Settings page). Missing values fall back to these defaults.
+const SETTING_DEFAULTS = { bulk_import: { enabled: true, who: 'managers' }, list_view: { enabled: true } };
+const setting = (k) => ({ ...SETTING_DEFAULTS[k], ...((state.settings || []).find((x) => x.key === k)?.value || {}) });
+const listViewOn = () => setting('list_view').enabled !== false;
+const canBulkImport = () => {
+  const s = setting('bulk_import');
+  if (s.enabled === false) return false;
+  return s.who === 'everyone' || (s.who === 'admins' ? isAdmin() : isManager());
+};
 const canEditTask = (t) => t.created_by === state.me.id || isAdmin();
 
 // =====================================================================
@@ -482,6 +495,7 @@ async function loadAll() {
     store.listRemarks().catch(() => []), store.listPlatforms().catch(() => []),
   ]);
   Object.assign(state, { profiles, departments, teams, tasks, notifications, remarks, platforms });
+  state.settings = await store.listSettings().catch(() => null);
   try { state.todos = await store.listTodos(); state.personalError = ''; } catch (e) { state.todos = []; state.personalError = e.message; }
   await loadReminders();
   state.me = byId(profiles, state.me.id) || state.me;
@@ -561,6 +575,7 @@ function navItems() {
   else items.push({ hash: '#/kpi', label: 'My Performance', ic: icon.chart });
   items.push({ hash: '#/reports', label: 'Reports', ic: icon.report });
   if (isManager()) { items.push({ section: 'Organisation' }); items.push({ hash: '#/people', label: 'People & Teams', ic: icon.team }); items.push({ hash: '#/platforms', label: 'Platforms', ic: icon.tag }); }
+  if (isAdmin()) items.push({ hash: '#/settings', label: 'Settings', ic: icon.gear });
   return items;
 }
 const remarksFor = (taskId) => state.remarks.filter((r) => r.task_id === taskId);
@@ -802,6 +817,7 @@ function route() {
   else if (h === '#/notes') renderNotes();
   else if (h === '#/people' && isManager()) renderPeople();
   else if (h === '#/platforms' && isManager()) renderPlatforms();
+  else if (h === '#/settings' && isAdmin()) renderSettings();
   else location.hash = '#/tasks';
   updateCounts();
 }
@@ -818,7 +834,11 @@ function viewTasks() {
   return myTasks();
 }
 
-function getViewMode() { const def = matchMedia('(max-width: 860px)').matches ? 'cards' : 'board'; try { return localStorage.getItem('taskflow-view') || def; } catch { return def; } }
+function getViewMode() {
+  const def = matchMedia('(max-width: 860px)').matches ? 'cards' : 'board';
+  let v; try { v = localStorage.getItem('taskflow-view') || def; } catch { v = def; }
+  return v === 'list' && !listViewOn() ? def : v;
+}
 function setViewMode(v) { try { localStorage.setItem('taskflow-view', v); } catch {} }
 const canChangeStatus = (t) => t.assigned_to === state.me.id || canEditTask(t);
 
@@ -872,6 +892,7 @@ function renderTaskView() {
     </div>`;
   }).join('')}</div>`;
   const cards = list.length ? `<div class="card-grid">${list.map((t, i) => taskCard(t, i)).join('')}</div>` : emptyState(h);
+  const listView = list.length ? taskTable(list, h === '#/tasks' ? 'created_by' : 'assigned_to') : emptyState(h);
   // People view: one section per person (assignee; on My Tasks, who assigned it).
   const byWho = h === '#/tasks' ? 'created_by' : 'assigned_to';
   const groups = new Map();
@@ -897,7 +918,9 @@ function renderTaskView() {
         <button class="${mode === 'board' ? 'active' : ''}" data-mode="board">${icon.board(15)} Board</button>
         <button class="${mode === 'cards' ? 'active' : ''}" data-mode="cards">${icon.grid(15)} Cards</button>
         <button class="${mode === 'people' ? 'active' : ''}" data-mode="people">${icon.people(15)} People</button>
+        ${listViewOn() ? `<button class="${mode === 'list' ? 'active' : ''}" data-mode="list">${icon.rows(15)} List</button>` : ''}
       </div>
+      ${canBulkImport() ? `<button class="btn" id="t-import" title="Add many tasks at once from a Google Sheet or Excel file">${icon.upload(15)}<span>Import</span></button>` : ''}
       <button class="btn" id="t-export" aria-haspopup="menu" ${list.length || pool.length ? '' : 'disabled'}>${icon.download(15)}<span>Export</span></button></div>
     <div class="toolbar">
       ${mode !== 'board' ? `<div class="segmented" role="tablist">${segs.map(([id, label]) => `<button class="${f.status === id ? 'active' : ''}" data-status="${id}">${label}<span class="n">${counts[id]}</span></button>`).join('')}</div>` : ''}
@@ -917,12 +940,17 @@ function renderTaskView() {
       </select>
       ${mode === 'board' ? `<span class="small muted hint">Drag a card to another column to change its status.</span>` : ''}
     </div>
-    ${mode === 'board' ? (pool.length ? board : emptyState(h)) : mode === 'people' ? peopleView : cards}
+    ${mode === 'board' ? (pool.length ? board : emptyState(h)) : mode === 'people' ? peopleView : mode === 'list' ? listView : cards}
   </section>`;
 
   $$('[data-mode]').forEach((b) => b.addEventListener('click', () => { setViewMode(b.dataset.mode); renderTaskView(); }));
   $('[data-new-task]')?.addEventListener('click', () => openTaskEditor());
   $('#t-export').addEventListener('click', (e) => openExportMenu(e.currentTarget, state.exportList));
+  $('#t-import')?.addEventListener('click', () => openImport());
+  $$('.lv-row[data-id]').forEach((el) => {
+    el.addEventListener('click', (e) => { if (!e.target.closest('select, a, button')) openTask(byId(state.tasks, el.dataset.id)); });
+    el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target === el) openTask(byId(state.tasks, el.dataset.id)); });
+  });
   $$('[data-status]').forEach((b) => b.addEventListener('click', () => { f.status = b.dataset.status; renderTaskView(); }));
   $('#f-prio').addEventListener('change', (e) => { f.priority = e.target.value; renderTaskView(); });
   $('#f-sort').addEventListener('change', (e) => { f.sort = e.target.value; renderTaskView(); });
@@ -1105,6 +1133,30 @@ function taskCard(t, i = 0) {
       ${t.completed_at && t.status === 'completed' ? `${icon.check(13)}<span>Completed ${esc(fmtDateTime(t.completed_at))}</span>` : `<span>Added ${esc(timeAgo(t.created_at))}</span>`}
     </div>
   </article>`;
+}
+
+// List view: one compact row per task, like a spreadsheet.
+function taskTable(list, whoKey) {
+  const whoLabel = whoKey === 'created_by' ? 'Assigned by' : 'Assigned to';
+  const short = (d) => d ? new Date(d + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: d.slice(0, 4) !== String(new Date().getFullYear()) ? '2-digit' : undefined }) : '';
+  return `<div class="lv-wrap"><table class="lv">
+    <thead><tr><th class="lv-n">#</th><th>Task</th><th class="lv-plat">Platform</th><th class="lv-pr">Priority</th><th class="lv-date lv-start">Start</th><th class="lv-date">Due</th><th>Status</th><th class="lv-who">${whoLabel}</th></tr></thead>
+    <tbody>${list.map((t, i) => {
+      const p = prioOf(t.priority), pl = platformOf(t.platform_id), who = person(t[whoKey]), d = dueInfo(t);
+      const overdue = t.status !== 'completed' && t.due_date && t.due_date < todayISO();
+      const rc = remarksFor(t.id).length, blocked = openBlockers(t.id).length;
+      return `<tr class="lv-row ${t.status === 'completed' ? 'done' : ''}" data-id="${esc(t.id)}" tabindex="0">
+        <td class="lv-n">${i + 1}</td>
+        <td class="lv-title"><span class="lv-t">${esc(t.title)}</span>
+          <span class="lv-sub"><span class="lv-m pill tone-${p.tone}">${p.label}</span>${pl ? `<span class="lv-m lv-mp">${icon.tag(12)}${esc(pl.name)}</span>` : ''}${t.due_date ? `<span class="lv-m ${overdue ? 'is-over' : ''}">${icon.cal(12)}${esc(short(t.due_date))}</span>` : ''}${blocked ? `<span class="lv-flag" title="Blocked">${icon.alert(12)} Blocked</span>` : ''}${rc ? `<span class="lv-rc" title="${rc} remark${rc === 1 ? '' : 's'}">${icon.chat(12)} ${rc}</span>` : ''}${t.repeat && REPEAT_SHORT[t.repeat] ? `<span class="lv-rc" title="Repeats ${esc(REPEATS[t.repeat].toLowerCase())}">${icon.repeat(12)}</span>` : ''}</span></td>
+        <td class="lv-plat">${pl ? `<span class="plat-chip">${icon.tag(12)}${esc(pl.name)}</span>` : '<span class="muted">—</span>'}</td>
+        <td class="lv-pr"><span class="pill tone-${p.tone}">${p.label}</span></td>
+        <td class="lv-date lv-start">${t.start_date ? esc(short(t.start_date)) : '<span class="muted">—</span>'}</td>
+        <td class="lv-date ${overdue ? 'is-over' : ''}" ${d ? `title="${esc(d.tip)}"` : ''}>${t.due_date ? esc(short(t.due_date)) : '<span class="muted">—</span>'}</td>
+        <td class="lv-st">${canChangeStatus(t) ? statusSelect(t) : `<span class="pill dot tone-${statusOf(t.status).tone}">${statusOf(t.status).label}</span>`}</td>
+        <td class="lv-who"><span class="lv-person">${avatar(who, 'sm')}<span>${who.id === state.me.id ? 'You' : esc(who.full_name)}</span></span></td>
+      </tr>`;
+    }).join('')}</tbody></table></div>`;
 }
 
 // A to-do linked to a task: ticking it completes the task, and a completed task ticks its to-dos.
@@ -1329,11 +1381,12 @@ function taskSummary(t) {
     <div class="ts-chips">
       <span class="ts-chip tone-${st.tone}">${statusIcon[st.id](14)}${esc(st.label)}</span>
       <span class="ts-chip tone-${pr.tone}">${esc(pr.label)} priority</span>
+      ${t.start_date ? `<span class="ts-chip">${icon.play(14)}Start ${esc(fmtDate(t.start_date))}</span>` : ''}
       ${t.due_date ? `<span class="ts-chip ${d ? 'due-' + d.state : ''}">${icon.cal(14)}Due ${esc(fmtDate(t.due_date))}${t.due_time ? ', ' + esc(fmtTime(t.due_time)) : ''}${d && d.state !== 'ok' && d.state !== 'done' ? ` · ${esc(d.label)}` : ''}</span>` : `<span class="ts-chip">${icon.cal(14)}No due date</span>`}
       ${pl ? `<span class="ts-chip plat">${icon.tag(14)}${esc(pl.name)}</span>` : ''}
       ${t.repeat && REPEATS[t.repeat] ? `<span class="ts-chip">${icon.repeat(14)}${esc(REPEATS[t.repeat])}</span>` : ''}
     </div>
-    <div class="ts-meta">Created ${esc(fmtDateTime(t.created_at))}${t.completed_at && t.status === 'completed' ? ` · Completed ${esc(fmtDateTime(t.completed_at))}` : ''}</div>
+    <div class="ts-meta">${t.imported ? 'Imported from a sheet · ' : ''}Created ${esc(fmtDateTime(t.created_at))}${t.completed_at && t.status === 'completed' ? ` · Completed ${esc(fmtDateTime(t.completed_at))}` : ''}</div>
   </section>`;
 }
 function openTaskEditor(t = null, prefill = {}) {
@@ -1471,6 +1524,369 @@ function openTaskEditor(t = null, prefill = {}) {
       } catch (ex) { err.textContent = ex.message; btn.disabled = false; }
     });
   });
+}
+
+// =====================================================================
+//  Bulk import from a Google Sheet / Excel / CSV
+// =====================================================================
+// Reads the sheet the team already keeps (S.NO, Task Name, Platform, Priority,
+// Start Date, End Date, Work Status, Remark), shows a preview, then creates
+// every row as a task in one go (import_tasks in migration 016).
+const IMPORT_MAX = 500;
+const normKey = (v) => String(v ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+const IMPORT_COLS = [
+  ['sno', /^(s ?no|sr ?no|sl ?no|serial( no)?|no|#)$/],
+  ['title', /^(task( name| title)?|title|name|activity|work|task details)$/],
+  ['platform', /^(platform|channel|marketplace|market place)s?$/],
+  ['priority', /^priority$/],
+  ['start', /^(start( date)?|from|begin date|date)$/],
+  ['due', /^(end( date)?|due( date)?|deadline|target( date)?|till|to|finish date)$/],
+  ['status', /^((work|task) )?status$/],
+  ['remark', /^(remarks?|notes?|comments?)$/],
+  ['description', /^(description|details)$/],
+];
+// The column order of the team's sheet, used when the header row was not copied.
+const SHEET_ORDER = ['sno', 'title', 'platform', 'priority', 'start', 'due', 'status', 'remark'];
+
+// Tab or comma separated text, with "quoted" cells (Google Sheets quotes cells that hold line breaks).
+function parseDelimited(text) {
+  const firstLine = text.split(/\r?\n/, 1)[0];
+  const delim = firstLine.includes('\t') ? '\t' : firstLine.includes(',') ? ',' : '\t';
+  const rows = []; let row = [], cell = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"' && text[i + 1] === '"') { cell += '"'; i++; } else if (c === '"') q = false; else cell += c;
+    } else if (c === '"' && cell === '') q = true;
+    else if (c === delim) { row.push(cell); cell = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+    else cell += c;
+  }
+  if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
+  return rows;
+}
+
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+// Sheet dates like "5-Aug-2026", "05/08/2026" (day first), "2026-08-05" or an Excel day number → "2026-08-05".
+function parseSheetDate(v) {
+  const s = String(v ?? '').trim();
+  if (!s) return { iso: null };
+  const ok = (y, m, d) => {
+    y = +y; if (y < 100) y += 2000;
+    const dt = new Date(Date.UTC(y, m - 1, +d));
+    if (dt.getUTCMonth() !== m - 1 || y < 2000 || y > 2100) return { iso: null, bad: true };
+    return { iso: dt.toISOString().slice(0, 10) };
+  };
+  const mon = (w) => MONTHS.indexOf(String(w).slice(0, 3).toLowerCase()) + 1;
+  let m;
+  if ((m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/))) return ok(m[1], +m[2], m[3]);
+  if ((m = s.match(/^(?:[a-z]+,?\s+)?(\d{1,2})(?:st|nd|rd|th)?[\s\-/.]+([a-z]{3,})[\s\-/.,]+(\d{2,4})$/i)) && mon(m[2])) return ok(m[3], mon(m[2]), m[1]);
+  if ((m = s.match(/^(?:[a-z]+,?\s+)?([a-z]{3,})[\s\-/.]+(\d{1,2})(?:st|nd|rd|th)?[\s,\-/.]+(\d{2,4})$/i)) && mon(m[1])) return ok(m[3], mon(m[1]), m[2]);
+  if ((m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/))) {
+    // India writes the day first; switch only when that cannot be right (e.g. 08/25/2026).
+    return +m[2] > 12 && +m[1] <= 12 ? ok(m[3], +m[1], m[2]) : ok(m[3], +m[2], m[1]);
+  }
+  if (/^\d{5}(\.\d+)?$/.test(s) && +s > 36000 && +s < 73000) {  // Excel serial day
+    return { iso: new Date(Date.UTC(1899, 11, 30) + Math.floor(+s) * 864e5).toISOString().slice(0, 10) };
+  }
+  return { iso: null, bad: true };
+}
+function parseSheetStatus(v) {
+  const s = normKey(v);
+  if (!s) return { id: 'not_started' };
+  if (/^(not started|not yet|yet to start|pending|to do|todo|open|new|planned|not done)/.test(s)) return { id: 'not_started' };
+  if (/^(complete|completed|done|finished|closed|delivered|resolved|live)\b/.test(s) || s === 'complete') return { id: 'completed' };
+  if (/hold|paus|block|wait|stuck/.test(s)) return { id: 'on_hold' };
+  if (/progress|wip|ongoing|working|started|doing|running|active/.test(s)) return { id: 'in_progress' };
+  return { id: 'not_started', unknown: true };
+}
+function parseSheetPriority(v) {
+  const s = normKey(v);
+  if (!s) return { id: 'medium' };
+  if (/^(urgent|critical|highest|asap|p0|top)/.test(s)) return { id: 'urgent' };
+  if (/^(high|p1|important)/.test(s)) return { id: 'high' };
+  if (/^(medium|normal|mid|moderate|average|p2)/.test(s)) return { id: 'medium' };
+  if (/^(low|lowest|minor|p3|p4)/.test(s)) return { id: 'low' };
+  return { id: 'medium', unknown: true };
+}
+// Typo-tolerant match ("Flipakrt" → "Flipkart"): edit distance with swapped letters counting as one.
+function editDistance(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) {
+    d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+  }
+  return d[a.length][b.length];
+}
+const squash = (v) => String(v ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+function similarName(a, b) {
+  const x = squash(a), y = squash(b);
+  if (!x || !y) return false;
+  if (x === y) return true;
+  const n = Math.max(x.length, y.length);
+  if (n >= 5 && editDistance(x, y) <= (n >= 10 ? 2 : 1)) return true;
+  // "Swiggy Instamart" ↔ "Instamart"
+  const [s, l] = x.length < y.length ? [x, y] : [y, x];
+  return s.length >= 5 && l.includes(s);
+}
+
+// Usual spellings, so a typo in the sheet ("Flipakrt") doesn't become a new platform name.
+const KNOWN_PLATFORMS = ['Amazon', 'Flipkart', 'Myntra', 'Meesho', 'Nykaa', 'Ajio', 'Jiomart', 'Blinkit', 'Zepto', 'Swiggy Instamart', 'BigBasket',
+  'Tata Cliq', 'Snapdeal', 'FirstCry', 'Purplle', 'Shopify', 'D2C', 'Meta', 'Facebook', 'Instagram', 'Google', 'YouTube', 'Website', 'Other'];
+const tidyPlatformName = (name) => KNOWN_PLATFORMS.find((k) => squash(k) === squash(name)) || KNOWN_PLATFORMS.find((k) => similarName(k, name) && squash(k).length >= squash(name).length - 2) || name;
+
+// Rows of cells → { rows, cols, headerFound }
+function readSheetRows(grid) {
+  grid = grid.map((r) => r.map((c) => String(c ?? '').trim())).filter((r) => r.some((c) => c));
+  let header = -1, map = null;
+  for (let i = 0; i < Math.min(grid.length, 6) && header < 0; i++) {
+    const m = {};
+    grid[i].forEach((c, j) => { const k = normKey(c); const hit = IMPORT_COLS.find(([key, re]) => re.test(k) && !(key in m)); if (hit) m[hit[0]] = j; });
+    if ('title' in m && Object.keys(m).length >= 2) { header = i; map = m; }
+  }
+  if (!map) {
+    // No header copied: assume the team's sheet order (or the same order without S.NO).
+    const first = grid[0] || [];
+    const order = /^\d+$/.test(first[0] || '') ? SHEET_ORDER : SHEET_ORDER.slice(1);
+    map = Object.fromEntries(order.map((k, j) => [k, j]));
+  }
+  const body = grid.slice(header + 1);
+  const get = (r, k) => (k in map ? r[map[k]] ?? '' : '');
+  const rows = body.map((r, i) => {
+    const title = get(r, 'title');
+    const st = parseSheetStatus(get(r, 'status')), pr = parseSheetPriority(get(r, 'priority'));
+    const sd = parseSheetDate(get(r, 'start')), dd = parseSheetDate(get(r, 'due'));
+    const issues = [];
+    if (!title) issues.push('No task name');
+    if (sd.bad) issues.push(`Start date "${get(r, 'start')}" not understood`);
+    if (dd.bad) issues.push(`End date "${get(r, 'due')}" not understood`);
+    if (st.unknown) issues.push(`Status "${get(r, 'status')}" read as Not started`);
+    if (pr.unknown) issues.push(`Priority "${get(r, 'priority')}" read as Medium`);
+    if (sd.iso && dd.iso && dd.iso < sd.iso) issues.push('End date is before the start date');
+    return { n: get(r, 'sno') || String(i + 1), title: title.slice(0, 200), platform: get(r, 'platform'), status: st.id, priority: pr.id,
+      start_date: sd.iso, due_date: dd.iso, remark: get(r, 'remark'), description: get(r, 'description'),
+      issues, skip: !title };
+  }).filter((r) => r.title || r.platform || r.remark);
+  return { rows, cols: map, headerFound: header >= 0 };
+}
+
+async function readImportFile(file) {
+  if (/\.(csv|tsv|txt)$/i.test(file.name)) return parseDelimited(await file.text());
+  await loadScript('js/vendor/xlsx.mini.min.js');
+  const wb = window.XLSX.read(await file.arrayBuffer(), { type: 'array' });
+  const ws = wb.Sheets[wb.SheetNames[0]];
+  return window.XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '' });
+}
+// A Google Sheets link → its CSV. Works when the sheet is shared as "Anyone with the link".
+async function readSheetLink(url) {
+  const m = String(url).match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]{20,})/);
+  if (!m) throw new Error('That is not a Google Sheets link. Copy the link from the address bar of the sheet.');
+  const gid = (String(url).match(/[#&?]gid=(\d+)/) || [])[1];
+  const res = await fetch(`https://docs.google.com/spreadsheets/d/${m[1]}/gviz/tq?tqx=out:csv${gid ? `&gid=${gid}` : ''}`).catch(() => null);
+  const text = res && res.ok ? await res.text() : '';
+  if (!text || /^\s*<(!doctype|html)/i.test(text)) throw new Error('Could not open that sheet. In Google Sheets use Share → General access → "Anyone with the link", or copy the rows and paste them instead.');
+  return parseDelimited(text);
+}
+
+function openImport() {
+  if (!canBulkImport()) return toast('Bulk import is turned off', 'Ask an admin to turn it on in Settings.', 'orange', icon.lock);
+  let parsed = null;     // { rows, cols, headerFound }
+  let platMap = {};      // squashed sheet name → 'id:<uuid>' | 'new:<name>' | ''
+  const defaultTo = isManager() && location.hash === '#/assigned' ? '' : state.me.id;
+  openSheet(`${sheetHead('Import tasks from a sheet')}
+    <div class="sheet-body imp">
+      <p class="small muted" style="margin:0">Each row becomes a task. Columns read: <b>Task Name</b>, Platform, Priority, Start Date, End Date (due date), Work Status and Remark. The header row helps but is not required.</p>
+      <div class="segmented imp-tabs" role="tablist">
+        <button type="button" class="active" data-src="paste">${icon.copy(15)} Paste rows</button>
+        <button type="button" data-src="file">${icon.upload(15)} Upload file</button>
+        <button type="button" data-src="link">${icon.link(15)} Sheet link</button>
+      </div>
+      <div data-pane="paste"><textarea class="textarea imp-paste" id="imp-paste" rows="5" placeholder="In Google Sheets select the rows (with the header row), press Ctrl+C, then paste here with Ctrl+V"></textarea></div>
+      <div data-pane="file" hidden><label class="imp-drop" for="imp-file">${icon.upload(22)}<span><b>Choose an .xlsx or .csv file</b><small>In Google Sheets: File → Download → Microsoft Excel (.xlsx). The first tab is read.</small></span></label>
+        <input type="file" id="imp-file" accept=".xlsx,.xlsm,.csv,.tsv,.txt" hidden></div>
+      <div data-pane="link" hidden><div class="imp-link"><input class="input" id="imp-url" placeholder="https://docs.google.com/spreadsheets/d/…" inputmode="url">
+        <button type="button" class="btn" id="imp-load">Load</button></div>
+        <span class="small muted">The sheet must be shared as "Anyone with the link can view". The tab open in the link is read.</span></div>
+      <div class="field"><label for="imp-to">Assign all tasks to</label>
+        <select class="select" id="imp-to" ${isManager() ? '' : 'disabled'}>${assigneeOptions(defaultTo)}</select></div>
+      <div id="imp-preview"></div>
+      <div class="error" id="imp-error"></div>
+    </div>
+    <div class="sheet-foot">
+      <button type="button" class="btn" data-close>Cancel</button>
+      <button type="button" class="btn primary" id="imp-go" disabled>Import</button>
+    </div>`, (ov) => {
+    const err = $('#imp-error', ov), prev = $('#imp-preview', ov), go = $('#imp-go', ov);
+    const assignee = () => person($('#imp-to', ov).value || '');
+
+    $$('[data-src]', ov).forEach((b) => b.addEventListener('click', () => {
+      $$('[data-src]', ov).forEach((x) => x.classList.toggle('active', x === b));
+      $$('[data-pane]', ov).forEach((p) => { p.hidden = p.dataset.pane !== b.dataset.src; });
+      $(`[data-pane="${b.dataset.src}"] input:not([type=file]), [data-pane="${b.dataset.src}"] textarea`, ov)?.focus();
+    }));
+
+    // Platform choice for every distinct name in the sheet, based on the assignee's department.
+    const buildPlatMap = () => {
+      const dept = assignee().department_id;
+      const existing = platformsFor(dept);
+      const removed = state.platforms.filter((p) => dept && p.department_id === dept && p.archived);
+      const counts = new Map();
+      parsed.rows.forEach((r) => { if (r.platform) counts.set(r.platform, (counts.get(r.platform) || 0) + 1); });
+      const names = [...counts.keys()].sort((a, b) => counts.get(b) - counts.get(a));
+      const next = {}; const newOnes = [];
+      names.forEach((name) => {
+        const key = squash(name);
+        if (key in next) return;
+        const hit = existing.find((p) => squash(p.name) === key) || existing.find((p) => similarName(p.name, name))
+          || (canManagePlatforms(dept) ? removed.find((p) => squash(p.name) === key) : null);
+        if (hit) { next[key] = hit.archived ? 'new:' + hit.name : 'id:' + hit.id; return; }
+        const twin = newOnes.find((x) => similarName(x, name));
+        const nice = twin || tidyPlatformName(name);
+        next[key] = dept && canManagePlatforms(dept) ? 'new:' + nice : '';
+        if (!twin) newOnes.push(nice);
+      });
+      // Keep choices the person already changed, when they still make sense.
+      Object.keys(next).forEach((k) => { if (k in platMap && (platMap[k] === '' || platMap[k].startsWith('new:') || existing.some((p) => 'id:' + p.id === platMap[k]))) next[k] = platMap[k]; });
+      platMap = next;
+      return { dept, existing, names, counts };
+    };
+
+    const render = () => {
+      err.textContent = '';
+      if (!parsed) { prev.innerHTML = ''; go.disabled = true; go.textContent = 'Import'; return; }
+      if (!parsed.rows.length) { prev.innerHTML = `<div class="imp-empty">No task rows found. Make sure the copied range includes the Task Name column.</div>`; go.disabled = true; return; }
+      const a = assignee();
+      const { dept, existing, names, counts } = buildPlatMap();
+      const canNew = dept && canManagePlatforms(dept);
+      const use = parsed.rows.filter((r) => !r.skip);
+      const by = Object.fromEntries(STATUSES.map((s) => [s.id, use.filter((r) => r.status === s.id).length]));
+      const platLabel = (r) => {
+        if (!r.platform) return '<span class="muted">—</span>';
+        const v = platMap[squash(r.platform)] || '';
+        const name = v.startsWith('id:') ? platformOf(v.slice(3))?.name : v.startsWith('new:') ? v.slice(4) : '';
+        return name ? `<span class="plat-chip">${icon.tag(12)}${esc(name)}</span>${name !== r.platform ? `<small class="muted"> from "${esc(r.platform)}"</small>` : ''}` : `<span class="muted" title="Not matched">${esc(r.platform)} → none</span>`;
+      };
+      prev.innerHTML = `
+        <div class="imp-sum"><b>${use.length} task${use.length === 1 ? '' : 's'} ready</b>${STATUSES.filter((s) => by[s.id]).map((s) => `<span class="pill dot tone-${s.tone}">${by[s.id]} ${esc(s.label.toLowerCase())}</span>`).join('')}
+          ${parsed.headerFound ? '' : '<span class="small muted">No header row found, so the usual column order was used.</span>'}</div>
+        ${use.length > IMPORT_MAX ? `<div class="imp-warn">${icon.alert(14)} Only ${IMPORT_MAX} rows can be imported at a time. Import the first ${IMPORT_MAX}, then the rest.</div>` : ''}
+        ${names.length ? `<div class="imp-plats"><div class="imp-h">Platforms <span class="small muted">${a.id && dept ? `for ${esc(deptName(dept))}` : ''}</span></div>
+          ${!a.department_id && a.id ? `<div class="small muted">${esc(a.full_name)} has no department, so tasks are imported without a platform.</div>` : names.filter((n, i) => names.findIndex((x) => squash(x) === squash(n)) === i).map((n) => {
+            const k = squash(n), v = platMap[k] || '';
+            const newName = v.startsWith('new:') ? v.slice(4) : n;
+            return `<div class="imp-prow"><span class="imp-pname">${esc(n)} <small class="muted">${counts.get(n)} row${counts.get(n) === 1 ? '' : 's'}</small></span><span class="imp-arrow">→</span>
+              <select class="select" data-pmap="${esc(k)}" aria-label="Platform for ${esc(n)}">
+                ${existing.map((p) => `<option value="id:${esc(p.id)}" ${v === 'id:' + p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+                ${canNew ? `<option value="new:${esc(newName)}" ${v.startsWith('new:') ? 'selected' : ''}>Add new: ${esc(newName)}</option>` : ''}
+                <option value="" ${v === '' ? 'selected' : ''}>No platform</option>
+              </select></div>`;
+          }).join('')}
+          ${!canNew && dept ? `<div class="small muted">Only ${esc(deptName(dept))}'s manager or an admin can add new platforms.</div>` : ''}</div>` : ''}
+        <div class="imp-table-wrap"><table class="lv imp-table"><thead><tr><th class="lv-n">#</th><th>Task</th><th>Platform</th><th>Priority</th><th>Start</th><th>Due</th><th>Status</th><th>Remark</th></tr></thead>
+          <tbody>${parsed.rows.slice(0, IMPORT_MAX + 50).map((r) => `<tr class="${r.skip ? 'skip' : ''} ${r.issues.length ? 'warn' : ''}" ${r.issues.length ? `title="${esc(r.issues.join(' · '))}"` : ''}>
+            <td class="lv-n">${esc(r.n)}</td>
+            <td class="lv-title"><span class="lv-t">${r.title ? esc(r.title) : '<span class="muted">(no task name, skipped)</span>'}</span>${r.issues.length && !r.skip ? `<span class="imp-issue">${icon.alert(12)} ${esc(r.issues[0])}</span>` : ''}</td>
+            <td>${platLabel(r)}</td>
+            <td><span class="pill tone-${prioOf(r.priority).tone}">${prioOf(r.priority).label}</span></td>
+            <td class="lv-date">${r.start_date ? esc(fmtDate(r.start_date)) : '<span class="muted">—</span>'}</td>
+            <td class="lv-date">${r.due_date ? esc(fmtDate(r.due_date)) : '<span class="muted">—</span>'}</td>
+            <td><span class="pill dot tone-${statusOf(r.status).tone}">${statusOf(r.status).label}</span></td>
+            <td class="imp-remark">${esc(r.remark)}</td></tr>`).join('')}</tbody></table></div>
+        <p class="small muted" style="margin:6px 0 0">Completed rows keep the dates from the sheet, so they count on time in performance. ${a.id && a.id !== state.me.id ? `${esc(a.full_name)} gets one alert for the whole import.` : ''}</p>`;
+      $$('[data-pmap]', prev).forEach((s) => s.addEventListener('change', () => { platMap[s.dataset.pmap] = s.value; render(); }));
+      const n = Math.min(use.length, IMPORT_MAX);
+      go.disabled = !n || !a.id;
+      go.textContent = n ? `Import ${n} task${n === 1 ? '' : 's'}` : 'Import';
+      if (!a.id) err.textContent = 'Choose who these tasks are for.';
+    };
+    const take = (grid) => { parsed = readSheetRows(grid); render(); };
+    const fromText = () => { const t = $('#imp-paste', ov).value; if (t.trim()) take(parseDelimited(t)); else { parsed = null; render(); } };
+    $('#imp-paste', ov).addEventListener('input', fromText);
+    $('#imp-file', ov).addEventListener('change', async (e) => {
+      const f = e.target.files[0]; if (!f) return;
+      $('.imp-drop b', ov).textContent = f.name;
+      try { take(await readImportFile(f)); } catch (ex) { parsed = null; render(); err.textContent = 'Could not read that file: ' + ex.message; }
+    });
+    const drop = $('.imp-drop', ov);
+    drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+    drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+    drop.addEventListener('drop', async (e) => {
+      e.preventDefault(); drop.classList.remove('over');
+      const f = e.dataTransfer.files[0]; if (!f) return;
+      $('.imp-drop b', ov).textContent = f.name;
+      try { take(await readImportFile(f)); } catch (ex) { parsed = null; render(); err.textContent = 'Could not read that file: ' + ex.message; }
+    });
+    const loadLink = async () => {
+      const b = $('#imp-load', ov); b.disabled = true; b.textContent = 'Loading…';
+      try { take(await readSheetLink($('#imp-url', ov).value.trim())); } catch (ex) { parsed = null; render(); err.textContent = ex.message; }
+      b.disabled = false; b.textContent = 'Load';
+    };
+    $('#imp-load', ov).addEventListener('click', loadLink);
+    $('#imp-url', ov).addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); loadLink(); } });
+    $('#imp-to', ov).addEventListener('change', render);
+
+    go.addEventListener('click', async () => {
+      const a = assignee(); if (!a.id || !parsed) return;
+      const rows = parsed.rows.filter((r) => !r.skip).slice(0, IMPORT_MAX).map((r) => {
+        const v = r.platform && a.department_id ? platMap[squash(r.platform)] || '' : '';
+        return { title: r.title, description: r.description || '', status: r.status, priority: r.priority, start_date: r.start_date, due_date: r.due_date,
+          assigned_to: a.id, remark: r.remark || '', ...(v.startsWith('id:') ? { platform_id: v.slice(3) } : v.startsWith('new:') ? { platform_name: v.slice(4) } : {}) };
+      });
+      go.disabled = true; go.textContent = 'Importing…'; err.textContent = '';
+      try {
+        const res = await store.importTasks(rows);
+        await loadAll();
+        closeSheet();
+        toast(`Imported ${res.created} task${res.created === 1 ? '' : 's'}`, [a.id === state.me.id ? 'Added to your list.' : `Assigned to ${a.full_name}.`, res.platforms_created ? `${res.platforms_created} new platform${res.platforms_created === 1 ? '' : 's'} added.` : ''].filter(Boolean).join(' '), 'green', icon.check);
+        Object.assign(state.filter, { status: 'all' });
+        if (a.id !== state.me.id && location.hash === '#/tasks' && isManager()) location.hash = '#/assigned'; else route();
+      } catch (ex) { err.textContent = ex.message; go.disabled = false; go.textContent = `Import ${rows.length} task${rows.length === 1 ? '' : 's'}`; }
+    });
+  });
+}
+
+// =====================================================================
+//  Settings (admins)
+// =====================================================================
+function renderSettings() {
+  const ready = state.settings !== null;
+  const bi = setting('bulk_import'), lv = setting('list_view');
+  const sw = (id, on, label) => `<label class="switch" for="${id}"><input type="checkbox" role="switch" id="${id}" ${on ? 'checked' : ''} ${ready ? '' : 'disabled'} aria-label="${esc(label)}"><span class="slider"></span></label>`;
+  $('#view').innerHTML = `
+  <section class="content">
+    <div class="page-head"><div><h1>Settings</h1><p>Turn features on or off for everyone in the company. Only admins see this page.</p></div></div>
+    ${ready ? '' : `<div class="imp-warn" style="margin-bottom:14px">${icon.info(15)} These switches need a one-time database update: run <b>supabase/migrations/016_settings_and_import.sql</b> in Supabase (SQL Editor), then reload. Until then the defaults below apply.</div>`}
+    <div class="card set-card">
+      <div class="set-row">
+        <div class="set-ic tone-blue">${icon.upload(18)}</div>
+        <div class="set-txt"><b>Bulk import from Google Sheets</b><span>Shows an Import button on task pages. Paste rows, upload an .xlsx or .csv, or use a sheet link, and every row becomes a task with its platform, priority, dates, status and remark.</span>
+          <div class="set-sub" ${bi.enabled ? '' : 'hidden'}><label for="set-bi-who">Who can import</label>
+            <select class="select" id="set-bi-who" ${ready ? '' : 'disabled'}>
+              <option value="admins" ${bi.who === 'admins' ? 'selected' : ''}>Admins only</option>
+              <option value="managers" ${bi.who === 'managers' ? 'selected' : ''}>Admins and managers</option>
+              <option value="everyone" ${bi.who === 'everyone' ? 'selected' : ''}>Everyone (team members import only for themselves)</option>
+            </select></div></div>
+        ${sw('set-bi', bi.enabled, 'Bulk import')}
+      </div>
+      <div class="set-row">
+        <div class="set-ic tone-purple">${icon.rows(18)}</div>
+        <div class="set-txt"><b>List view</b><span>Adds a List layout next to Board, Cards and People: one compact row per task with platform, priority, start and due dates, status and person.</span></div>
+        ${sw('set-lv', lv.enabled, 'List view')}
+      </div>
+    </div>
+  </section>`;
+  const save = async (key, value, msg) => {
+    try {
+      const s = await store.saveSetting(key, value);
+      state.settings = [...(state.settings || []).filter((x) => x.key !== key), s];
+      toast(msg, '', 'green', icon.check);
+    } catch (ex) { fail(ex); }
+    renderSettings();
+  };
+  $('#set-bi').addEventListener('change', (e) => save('bulk_import', { ...bi, enabled: e.target.checked }, e.target.checked ? 'Bulk import turned on' : 'Bulk import turned off'));
+  $('#set-bi-who').addEventListener('change', (e) => save('bulk_import', { ...bi, who: e.target.value }, 'Saved'));
+  $('#set-lv').addEventListener('change', (e) => save('list_view', { enabled: e.target.checked }, e.target.checked ? 'List view turned on' : 'List view turned off'));
 }
 
 // =====================================================================
