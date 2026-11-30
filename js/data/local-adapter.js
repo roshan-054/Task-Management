@@ -359,6 +359,75 @@ export class LocalAdapter {
     notes.forEach((n) => this.emit({ kind: 'notification', record: n }));
     return clone(t);
   }
+  // ---------- admin settings & bulk import (mirrors migrations/016_settings_and_import.sql) ----------
+  async listSettings() { return clone(this.db.app_settings || []); }
+  async saveSetting(key, value) {
+    const db = this.db; this.requireAdmin(db);
+    db.app_settings = (db.app_settings || []).filter((s) => s.key !== key);
+    const s = { key, value, updated_by: this.me(db).id, updated_at: now() };
+    db.app_settings.push(s); this.save(db); this.emit({ kind: 'directory' }); return clone(s);
+  }
+  canBulkImport(db, me) {
+    const s = (db.app_settings || []).find((x) => x.key === 'bulk_import')?.value || {};
+    if (s.enabled === false) return false;
+    const who = s.who || 'managers';
+    return who === 'everyone' || (who === 'admins' ? me.role === 'admin' : ['admin', 'manager'].includes(me.role));
+  }
+  async importTasks(rows) {
+    const db = this.db; const me = this.me(db);
+    if (!this.canBulkImport(db, me)) throw new Error('Bulk import is turned off for you. Ask an admin to enable it in Settings.');
+    if (!Array.isArray(rows) || !rows.length) throw new Error('Nothing to import.');
+    if (rows.length > 500) throw new Error('Import up to 500 rows at a time.');
+    const at = (d, h) => new Date(`${d}T${String(h).padStart(2, '0')}:00:00Z`).toISOString();
+    const made = []; let plats = 0;
+    rows.forEach((r, i) => {
+      const title = String(r.title || '').trim().slice(0, 200);
+      if (!title) throw new Error(`Row ${i + 1}: the task name is empty.`);
+      const to = r.assigned_to || me.id;
+      const a = db.profiles.find((p) => p.id === to && p.active);
+      if (!a) throw new Error(`Row ${i + 1}: that person is not active.`);
+      if (to !== me.id && !['admin', 'manager'].includes(me.role)) throw new Error('Team members can only import tasks for themselves.');
+      let platform_id = r.platform_id || null;
+      const pname = String(r.platform_name || '').trim().slice(0, 60);
+      if (!platform_id && pname && a.department_id) {
+        let p = db.platforms.find((x) => x.department_id === a.department_id && x.name.toLowerCase() === pname.toLowerCase());
+        if (p?.archived) { if (!this.canManagePlatforms(me, a.department_id)) throw new Error(`Row ${i + 1}: the platform "${pname}" was removed.`); p.archived = false; }
+        if (!p) {
+          if (!this.canManagePlatforms(me, a.department_id)) throw new Error(`Row ${i + 1}: only the department manager or an admin can add the platform "${pname}".`);
+          p = { id: uid(), department_id: a.department_id, name: pname, archived: false, created_by: me.id, created_at: now() };
+          db.platforms.push(p); plats++;
+        }
+        platform_id = p.id;
+      }
+      this.checkPlatform(db, platform_id, to, true);
+      const status = r.status || 'not_started';
+      const n = now();
+      let done = status === 'completed' ? at(r.due_date || r.start_date || n.slice(0, 10), 12) : null;
+      if (done && done > n) done = n;
+      let created = r.start_date ? at(r.start_date, 10) : (done || n);
+      if (created > n) created = n;
+      if (done && created > done) created = done;
+      const t = { id: uid(), title, description: String(r.description || '').slice(0, 5000), status, priority: r.priority || 'medium',
+        start_date: r.start_date || null, due_date: r.due_date || null, links: [], platform_id, created_by: me.id, assigned_to: to,
+        created_at: created, updated_at: n, completed_at: done, imported: true,
+        started_at: ['in_progress', 'completed'].includes(status) ? (r.start_date ? at(r.start_date, 10) : created) : null };
+      db.tasks.push(t);
+      db.task_events.push({ id: uid(), task_id: t.id, changed_by: me.id, from_status: null, to_status: status, created_at: done || created });
+      const remark = String(r.remark || '').trim();
+      if (remark) db.task_remarks.push({ id: uid(), task_id: t.id, author_id: me.id, body: remark.slice(0, 2000), kind: 'note', reason: null, tagged: [], created_at: n, resolved_at: null, resolved_by: null });
+      made.push(t);
+    });
+    const counts = {};
+    made.filter((t) => t.assigned_to !== me.id).forEach((t) => { counts[t.assigned_to] = (counts[t.assigned_to] || 0) + 1; });
+    const notes = Object.entries(counts).map(([u, c]) => {
+      db.notifications.unshift({ id: uid(), user_id: u, task_id: null, type: 'assigned', message: `${me.full_name} imported ${c} task${c === 1 ? '' : 's'} for you`, read: false, created_at: now() });
+      return db.notifications[0];
+    });
+    this.save(db);
+    this.emit({ kind: plats ? 'directory' : 'task' });
+    notes.forEach((x) => this.emit({ kind: 'notification', record: x }));
+    return { created: made.length, platforms_created: plats, ids: made.map((t) => t.id) };
+  }
   async updateTask(id, patch) {
     const db = this.db; const me = this.me(db);
     const t = db.tasks.find((x) => x.id === id);

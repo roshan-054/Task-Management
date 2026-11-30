@@ -148,6 +148,24 @@ export class SupabaseAdapter {
     unwrap(await this.sb.from('tasks').delete().eq('id', id));
   }
 
+  // ---------- admin settings & bulk import (migration 016) ----------
+  // Returns null when the database has not been updated yet.
+  async listSettings() {
+    const { data, error } = await this.sb.from('app_settings').select('*');
+    if (error) { console.warn('settings:', error.message); return null; }
+    return data;
+  }
+  async saveSetting(key, value) {
+    const { data, error } = await this.sb.from('app_settings').upsert({ key, value }).select().single();
+    if (error) throw new Error(/app_settings|schema cache|does not exist/i.test(error.message) ? 'Settings need a one-time database update: run supabase/migrations/016_settings_and_import.sql in Supabase.' : error.message);
+    return data;
+  }
+  async importTasks(rows) {
+    const { data, error } = await this.sb.rpc('import_tasks', { p_rows: rows });
+    if (error) throw new Error(/import_tasks|schema cache|Could not find the function/i.test(error.message) ? 'Bulk import needs a one-time database update: run supabase/migrations/016_settings_and_import.sql in Supabase.' : error.message);
+    return data;
+  }
+
   async listTaskEvents(taskId) {
     return unwrap(await this.sb.from('task_events').select('*').eq('task_id', taskId).order('created_at'));
   }
