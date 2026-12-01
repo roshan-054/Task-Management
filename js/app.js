@@ -121,6 +121,7 @@ const icon = {
 const NOTE_STYLE = {
   completed: ['green', 'Task completed', 'check'], on_hold: ['orange', 'Task on hold', 'pause'], assigned: ['blue', 'New task for you', 'plus'],
   in_progress: ['blue', 'Task in progress', 'play'], not_started: ['gray', 'Task moved back', 'circle'],
+  meeting: ['purple', 'Meeting', 'people'],
   tagged: ['purple', 'You were tagged', 'at'], reminder: ['orange', 'Reminder', 'bell'], blocked: ['red', 'Task blocked', 'alert'], remark: ['blue', 'New remark', 'chat'], resolved: ['green', 'Blocker resolved', 'check'],
 };
 const noteStyle = (type) => { const [tone, title, ic] = NOTE_STYLE[type] || NOTE_STYLE.assigned; return { tone, title, ic: icon[ic] }; };
@@ -154,7 +155,7 @@ const canManagePlatforms = (deptId) => isAdmin() || (state.me?.role === 'manager
 const isManager = () => ['manager', 'admin'].includes(state.me?.role);
 const isAdmin = () => state.me?.role === 'admin';
 // Admin switches (Settings page). Missing values fall back to these defaults.
-const SETTING_DEFAULTS = { bulk_import: { enabled: true, who: 'managers' }, list_view: { enabled: true } };
+const SETTING_DEFAULTS = { bulk_import: { enabled: true, who: 'managers' }, list_view: { enabled: true }, meetings: { enabled: true, who: 'everyone' } };
 const setting = (k) => ({ ...SETTING_DEFAULTS[k], ...((state.settings || []).find((x) => x.key === k)?.value || {}) });
 const listViewOn = () => setting('list_view').enabled !== false;
 const canBulkImport = () => {
@@ -163,6 +164,23 @@ const canBulkImport = () => {
   return s.who === 'everyone' || (s.who === 'admins' ? isAdmin() : isManager());
 };
 const canEditTask = (t) => t.created_by === state.me.id || isAdmin();
+// Meetings (migration 017): the creator tags people; each of them sees it in their list
+// and can add remarks, but only the creator can change it or mark it complete.
+const isMeeting = (t) => t?.task_type === 'meeting';
+const meetingsReady = () => store.mode === 'demo' || (state.settings || []).some((x) => x.key === 'meetings') || state.tasks.some((t) => 'task_type' in t);
+const canCreateMeeting = () => {
+  if (!meetingsReady()) return false;
+  const s = setting('meetings');
+  if (s.enabled === false) return false;
+  return s.who === 'admins' ? isAdmin() : s.who === 'managers' ? isManager() : true;
+};
+const attendeesOf = (t) => (t.attendees || []).map(person).filter((p) => p.full_name !== 'Unknown');
+const isAttendee = (t) => (t.attendees || []).includes(state.me.id);
+function avatarStack(list, max = 4) {
+  const more = list.length - max;
+  return `<span class="av-stack" title="${esc(list.map((p) => p.id === state.me.id ? 'You' : p.full_name).join(', '))}">${list.slice(0, max).map((p) => avatar(p, 'sm')).join('')}${more > 0 ? `<span class="avatar sm av-more">+${more}</span>` : ''}</span>`;
+}
+const namesLine = (list) => list.map((p) => p.id === state.me.id ? 'You' : p.full_name.split(' ')[0]).join(', ');
 
 // =====================================================================
 //  Toasts & dialogs
@@ -581,7 +599,7 @@ function navItems() {
 const remarksFor = (taskId) => state.remarks.filter((r) => r.task_id === taskId);
 const openBlockers = (taskId) => state.remarks.filter((r) => r.task_id === taskId && r.kind === 'blocker' && !r.resolved_at);
 const waitingOnMe = () => state.tasks.filter((t) => t.status !== 'completed' && openBlockers(t.id).some((r) => r.tagged.includes(state.me.id)));
-const myTasks = () => state.tasks.filter((t) => t.assigned_to === state.me.id);
+const myTasks = () => state.tasks.filter((t) => t.assigned_to === state.me.id || isAttendee(t));
 const assignedByMe = () => state.tasks.filter((t) => t.created_by === state.me.id && t.assigned_to !== state.me.id);
 
 const MOBILE_MAIN = ['#/tasks', '#/todo', '#/calendar', '#/notifications'];
@@ -845,7 +863,7 @@ const canChangeStatus = (t) => t.assigned_to === state.me.id || canEditTask(t);
 function renderTaskView() {
   const h = location.hash || '#/tasks';
   const titles = {
-    '#/tasks': ['My Tasks', 'Everything assigned to you.'],
+    '#/tasks': ['My Tasks', 'Everything assigned to you, plus meetings you were added to.'],
     '#/assigned': ['Assigned by Me', 'Tasks you gave to others. You will be notified the moment one is completed.'],
     '#/all': ['All Tasks', 'Every task in the organisation (admin view).'],
     '#/waiting': ['Waiting on Me', 'Tasks where someone is blocked and tagged you. Reply or resolve the blocker to unblock them.'],
@@ -854,7 +872,7 @@ function renderTaskView() {
   const mode = getViewMode();
   const base = viewTasks();
   const q = f.q.trim().toLowerCase();
-  const searched = q ? base.filter((t) => [t.title, t.description, person(t.assigned_to).full_name, person(t.created_by).full_name, platformOf(t.platform_id)?.name]
+  const searched = q ? base.filter((t) => [t.title, t.description, person(t.assigned_to).full_name, person(t.created_by).full_name, platformOf(t.platform_id)?.name, isMeeting(t) ? 'meeting ' + attendeesOf(t).map((p) => p.full_name).join(' ') : '']
     .some((s) => (s || '').toLowerCase().includes(q))) : base;
   // Platform filter: list platforms used by these tasks plus the active ones of my department.
   const platIds = new Set(base.map((t) => t.platform_id).filter(Boolean));
@@ -973,7 +991,7 @@ function renderTaskView() {
       const id = e.dataTransfer.getData('text/plain');
       const t = byId(state.tasks, id);
       if (!t) return;
-      if (!canChangeStatus(t)) return toast('Not allowed', 'Only the assignee or the person who created this task can change its status.', 'orange', icon.lock);
+      if (!canChangeStatus(t)) return toast('Not allowed', isMeeting(t) ? `Only ${person(t.created_by).full_name} can change this meeting. You can add remarks.` : 'Only the assignee or the person who created this task can change its status.', 'orange', icon.lock);
       changeStatus(id, col.dataset.col);
     });
   });
@@ -1110,8 +1128,9 @@ function taskCard(t, i = 0) {
       <span class="pill tone-${p.tone}">${p.label}</span>
       ${platformChip(t)}
       ${dueChip(t)}
+      ${isMeeting(t) ? `<span class="meet-chip" title="Meeting">${icon.people(12)}Meeting</span>` : ''}
       ${t.repeat && REPEATS[t.repeat] ? `<span class="rep-chip" title="Repeats ${esc(REPEATS[t.repeat].toLowerCase())}">${icon.repeat(12)}${esc(REPEAT_SHORT[t.repeat])}</span>` : ''}
-      ${locked ? `<span class="lock" title="Assigned by someone else. You can update the status only.">${icon.lock(13)}</span>` : ''}
+      ${locked ? `<span class="lock" title="${isMeeting(t) ? `Only ${esc(creator.full_name)} can change this meeting or mark it complete. You can add remarks.` : 'Assigned by someone else. You can update the status only.'}">${icon.lock(13)}</span>` : ''}
       ${canEditTask(t) ? `<button type="button" class="card-del" data-card-del="${esc(t.id)}" aria-label="Delete task" title="Delete task">${icon.trash(14)}</button>` : ''}
     </div>
     <h3 class="tcard-title">${esc(t.title)}</h3>
@@ -1119,8 +1138,8 @@ function taskCard(t, i = 0) {
     ${links.length ? `<div class="links">${links.map((l) => `<a class="link-chip" href="${esc(l.href)}" target="_blank" rel="noopener noreferrer">${icon.link(13)}<span>${esc(l.label || new URL(l.href).hostname)}</span></a>`).join('')}</div>` : ''}
     ${blockerBanner(t)}
     <div class="tcard-people">
-      ${personChip('Assigned by', creator)}
-      ${personChip('Assigned to', assignee)}
+      ${isMeeting(t) ? personChip('Organiser', creator) + `<div class="who-block"><span class="k">People</span><span class="v">${attendeesOf(t).length ? `${avatarStack(attendeesOf(t), 3)}<span>${esc(namesLine(attendeesOf(t)))}</span>` : '<span class="muted">No one tagged</span>'}</span></div>`
+        : personChip('Assigned by', creator) + personChip('Assigned to', assignee)}
     </div>
     <div class="tcard-foot">
       ${canStatus ? statusSelect(t) : `<span class="pill dot tone-${statusOf(t.status).tone}">${statusOf(t.status).label}</span>`}
@@ -1148,13 +1167,13 @@ function taskTable(list, whoKey) {
       return `<tr class="lv-row ${t.status === 'completed' ? 'done' : ''}" data-id="${esc(t.id)}" tabindex="0">
         <td class="lv-n">${i + 1}</td>
         <td class="lv-title"><span class="lv-t">${esc(t.title)}</span>
-          <span class="lv-sub"><span class="lv-m pill tone-${p.tone}">${p.label}</span>${pl ? `<span class="lv-m lv-mp">${icon.tag(12)}${esc(pl.name)}</span>` : ''}${t.due_date ? `<span class="lv-m ${overdue ? 'is-over' : ''}">${icon.cal(12)}${esc(short(t.due_date))}</span>` : ''}${blocked ? `<span class="lv-flag" title="Blocked">${icon.alert(12)} Blocked</span>` : ''}${rc ? `<span class="lv-rc" title="${rc} remark${rc === 1 ? '' : 's'}">${icon.chat(12)} ${rc}</span>` : ''}${t.repeat && REPEAT_SHORT[t.repeat] ? `<span class="lv-rc" title="Repeats ${esc(REPEATS[t.repeat].toLowerCase())}">${icon.repeat(12)}</span>` : ''}</span></td>
+          <span class="lv-sub">${isMeeting(t) ? `<span class="meet-chip">${icon.people(12)}Meeting</span>` : ''}<span class="lv-m pill tone-${p.tone}">${p.label}</span>${pl ? `<span class="lv-m lv-mp">${icon.tag(12)}${esc(pl.name)}</span>` : ''}${t.due_date ? `<span class="lv-m ${overdue ? 'is-over' : ''}">${icon.cal(12)}${esc(short(t.due_date))}</span>` : ''}${blocked ? `<span class="lv-flag" title="Blocked">${icon.alert(12)} Blocked</span>` : ''}${rc ? `<span class="lv-rc" title="${rc} remark${rc === 1 ? '' : 's'}">${icon.chat(12)} ${rc}</span>` : ''}${t.repeat && REPEAT_SHORT[t.repeat] ? `<span class="lv-rc" title="Repeats ${esc(REPEATS[t.repeat].toLowerCase())}">${icon.repeat(12)}</span>` : ''}</span></td>
         <td class="lv-plat">${pl ? `<span class="plat-chip">${icon.tag(12)}${esc(pl.name)}</span>` : '<span class="muted">—</span>'}</td>
         <td class="lv-pr"><span class="pill tone-${p.tone}">${p.label}</span></td>
         <td class="lv-date lv-start">${t.start_date ? esc(short(t.start_date)) : '<span class="muted">—</span>'}</td>
         <td class="lv-date ${overdue ? 'is-over' : ''}" ${d ? `title="${esc(d.tip)}"` : ''}>${t.due_date ? esc(short(t.due_date)) : '<span class="muted">—</span>'}</td>
         <td class="lv-st">${canChangeStatus(t) ? statusSelect(t) : `<span class="pill dot tone-${statusOf(t.status).tone}">${statusOf(t.status).label}</span>`}</td>
-        <td class="lv-who"><span class="lv-person">${avatar(who, 'sm')}<span>${who.id === state.me.id ? 'You' : esc(who.full_name)}</span></span></td>
+        <td class="lv-who">${isMeeting(t) && whoKey === 'assigned_to' ? `<span class="lv-person">${avatarStack(attendeesOf(t), 3)}<span>${esc(namesLine(attendeesOf(t)) || '—')}</span></span>` : `<span class="lv-person">${avatar(who, 'sm')}<span>${who.id === state.me.id ? 'You' : esc(who.full_name)}</span></span>`}</td>
       </tr>`;
     }).join('')}</tbody></table></div>`;
 }
@@ -1176,7 +1195,7 @@ async function changeStatus(id, status) {
     Object.assign(t, updated);
     if (status === 'completed') await completeLinkedTodos(id);
     if (status === 'completed' && t.repeat) { try { state.tasks = await store.listTasks(); } catch {} toast('Next one created', `"${t.title}" repeats ${REPEATS[t.repeat].toLowerCase()}.`, 'blue', icon.repeat); }
-    if (status === 'completed') toast('Nice work', t.created_by !== state.me.id ? `${person(t.created_by).full_name} has been notified.` : 'Task completed.', 'green', icon.check);
+    if (status === 'completed') toast('Nice work', isMeeting(t) && attendeesOf(t).length ? 'Everyone in the meeting has been notified.' : t.created_by !== state.me.id ? `${person(t.created_by).full_name} has been notified.` : isMeeting(t) ? 'Meeting marked as done.' : 'Task completed.', 'green', icon.check);
   } catch (e) { t.status = prev; fail(e); }
   if (/^#\/(tasks|assigned|all|waiting)/.test(location.hash)) renderTaskView();
   else if (location.hash === '#/calendar') renderCalendar();
@@ -1312,16 +1331,19 @@ function openTask(t) {
   const overdue = t.status !== 'completed' && t.due_date && t.due_date < todayISO();
   openSheet(`${sheetHead(t.title)}
     <div class="sheet-body">
-      ${canStatus ? `<div class="notice">${icon.lock(18)}<div>Assigned by <b>${esc(creator.full_name)}</b>. You can update the work status and add remarks. Other details can only be changed by the person who assigned it.</div></div>`
+      ${isMeeting(t) ? `<div class="notice">${icon.people(18)}<div><b>${esc(creator.full_name)}</b> added you to this meeting. You can add remarks and set your own reminder. Only ${esc(creator.full_name.split(' ')[0])} can change it or mark it complete.</div></div>`
+        : canStatus ? `<div class="notice">${icon.lock(18)}<div>Assigned by <b>${esc(creator.full_name)}</b>. You can update the work status and add remarks. Other details can only be changed by the person who assigned it.</div></div>`
         : `<div class="notice">${icon.at(18)}<div>You were tagged on this task. Add a remark to reply, or resolve the blocker once it's sorted.</div></div>`}
       ${blockerBanner(t)}
       ${t.description ? `<div style="white-space:pre-wrap">${esc(t.description)}</div>` : ''}
       <div class="detail-grid">
         <div class="detail"><div class="k">Priority</div><div class="v"><span class="pill tone-${p.tone}">${p.label}</span></div></div>
-        <div class="detail"><div class="k">Due date</div><div class="v ${overdue ? 'overdue' : ''}" style="${overdue ? 'color:var(--red)' : ''}">${t.due_date ? esc(fmtDue(t)) : 'No due date'}</div></div>
+        <div class="detail"><div class="k">${isMeeting(t) ? 'When' : 'Due date'}</div><div class="v ${overdue ? 'overdue' : ''}" style="${overdue ? 'color:var(--red)' : ''}">${t.due_date ? esc(fmtDue(t)) : 'No date'}</div></div>
         ${t.platform_id ? `<div class="detail"><div class="k">Platform</div><div class="v">${platformChip(t)}</div></div>` : ''}
-        <div class="detail"><div class="k">Assigned by</div><div class="v">${avatar(creator, 'sm')} ${esc(creator.full_name)}</div></div>
-        <div class="detail"><div class="k">Assigned to</div><div class="v">${avatar(assignee, 'sm')} ${esc(assignee.full_name)}</div></div>
+        ${isMeeting(t) ? `<div class="detail"><div class="k">Organiser</div><div class="v">${avatar(creator, 'sm')} ${esc(creator.full_name)}</div></div>
+        <div class="detail" style="grid-column:1/-1"><div class="k">People in this meeting</div><div class="v"><div class="tag-chips">${attendeesOf(t).map((pp) => `<span class="tag-chip static">${avatar(pp, 'sm')}${esc(pp.id === state.me.id ? 'You' : pp.full_name)}</span>`).join('')}</div></div></div>`
+        : `<div class="detail"><div class="k">Assigned by</div><div class="v">${avatar(creator, 'sm')} ${esc(creator.full_name)}</div></div>
+        <div class="detail"><div class="k">Assigned to</div><div class="v">${avatar(assignee, 'sm')} ${esc(assignee.full_name)}</div></div>`}
       </div>
       ${timingBlock(t)}
       ${t.status !== 'completed' ? '<div data-reminders></div>' : ''}
@@ -1377,7 +1399,8 @@ function taskSummary(t) {
   const by = person(t.created_by), to = person(t.assigned_to), st = statusOf(t.status), pr = prioOf(t.priority), pl = platformOf(t.platform_id), d = dueInfo(t);
   const who = (k, p) => `<div class="ts-who"><span class="ts-k">${k}</span><span class="ts-v">${avatar(p)}<span><b>${esc(p.id === state.me.id ? p.full_name + ' (you)' : p.full_name)}</b>${p.title ? `<small>${esc(p.title)}</small>` : ''}</span></span></div>`;
   return `<section class="task-summary" aria-label="Task summary">
-    <div class="ts-people">${who('Assigned by', by)}<span class="ts-arrow">${icon.send(16)}</span>${who('Assigned to', to)}</div>
+    <div class="ts-people">${isMeeting(t) ? who('Organiser', by) + `<span class="ts-arrow">${icon.people(16)}</span><div class="ts-who"><span class="ts-k">People</span><span class="ts-v">${attendeesOf(t).length ? avatarStack(attendeesOf(t), 4) + `<span><b>${attendeesOf(t).length} ${attendeesOf(t).length === 1 ? 'person' : 'people'}</b><small>${esc(namesLine(attendeesOf(t)))}</small></span>` : '<span class="muted">No one tagged</span>'}</span></div>`
+      : who('Assigned by', by) + `<span class="ts-arrow">${icon.send(16)}</span>` + who('Assigned to', to)}</div>
     <div class="ts-chips">
       <span class="ts-chip tone-${st.tone}">${statusIcon[st.id](14)}${esc(st.label)}</span>
       <span class="ts-chip tone-${pr.tone}">${esc(pr.label)} priority</span>
@@ -1391,22 +1414,34 @@ function taskSummary(t) {
 }
 function openTaskEditor(t = null, prefill = {}) {
   const editing = !!t;
-  const data = t || { title: '', description: '', priority: 'medium', status: 'not_started', due_date: '', links: [], platform_id: null, assigned_to: isManager() ? '' : state.me.id, ...prefill };
-  openSheet(`${sheetHead(editing ? 'Edit task' : 'New task')}
+  const data = t || { title: '', description: '', priority: 'medium', status: 'not_started', due_date: '', links: [], platform_id: null, assigned_to: isManager() ? '' : state.me.id, task_type: 'task', attendees: [], ...prefill };
+  let kind = isMeeting(data) ? 'meeting' : 'task';
+  const showType = isMeeting(data) || canCreateMeeting();
+  const attendees = new Set(data.attendees || []);
+  openSheet(`${sheetHead(editing ? (kind === 'meeting' ? 'Edit meeting' : 'Edit task') : (kind === 'meeting' ? 'New meeting' : 'New task'))}
     <form id="task-form" novalidate><div class="sheet-body">
       ${editing ? taskSummary(t) : ''}
-      <div class="field"><label for="t-title">Title</label><input class="input" id="t-title" maxlength="200" placeholder="What needs to be done?" value="${esc(data.title)}" required></div>
+      ${showType ? `<div class="field"><label id="t-kind-l">Type</label>
+        <div class="segmented kind-seg" role="radiogroup" aria-labelledby="t-kind-l">
+          <button type="button" role="radio" data-kind="task" class="${kind === 'task' ? 'active' : ''}" aria-checked="${kind === 'task'}">${icon.check(15)} Task</button>
+          <button type="button" role="radio" data-kind="meeting" class="${kind === 'meeting' ? 'active' : ''}" aria-checked="${kind === 'meeting'}" ${canCreateMeeting() || kind === 'meeting' ? '' : 'disabled'}>${icon.people(15)} Meeting</button>
+        </div></div>` : ''}
+      <div class="field"><label for="t-title">Title</label><input class="input" id="t-title" maxlength="200" placeholder="${kind === 'meeting' ? 'What is the meeting about?' : 'What needs to be done?'}" value="${esc(data.title)}" required></div>
       <div class="field"><label id="t-status-l">Work status</label>
         <div class="st-seg" role="radiogroup" aria-labelledby="t-status-l">${STATUSES.map((x) => `<button type="button" role="radio" aria-checked="${x.id === data.status}" class="st-opt tone-${x.tone} ${x.id === data.status ? 'on' : ''}" data-st="${x.id}">${statusIcon[x.id](16)}<span>${x.label}</span></button>`).join('')}</div>
         <input type="hidden" id="t-status" value="${esc(data.status)}"></div>
       <div class="field"><label for="t-desc">Details</label><textarea class="textarea" id="t-desc" placeholder="Add context, steps or acceptance criteria">${esc(data.description)}</textarea></div>
-      <div class="row ap-row"><div class="field"><label for="t-assignee">Assign to</label>
+      <div class="field" id="meet-field" style="display:none"><label>People in this meeting</label>
+        <div class="tag-chips" id="t-people"></div>
+        <button type="button" class="btn ghost sm" id="t-add-people" style="justify-self:start">${icon.plus(14)} Add people</button>
+        <span class="small muted">They see this meeting in their own list and can add remarks. Only you can change it or mark it complete.</span></div>
+      <div class="row ap-row"><div class="field" id="assignee-field"><label for="t-assignee">Assign to</label>
         <select class="select" id="t-assignee" ${isManager() ? '' : 'disabled'}>${assigneeOptions(data.assigned_to)}</select>
         ${isManager() ? '' : '<span class="small muted">Team members can add tasks for themselves. Managers can assign to anyone.</span>'}</div>
       <div class="field" id="plat-field" hidden></div></div>
       <div class="row">
         <div class="field"><label for="t-prio">Priority</label><select class="select" id="t-prio">${PRIORITIES.map((p) => `<option value="${p.id}" ${p.id === data.priority ? 'selected' : ''}>${p.label}</option>`).join('')}</select></div>
-        <div class="field"><label for="t-due">Due date</label><input class="input" type="date" id="t-due" value="${esc(data.due_date || '')}"></div>
+        <div class="field"><label for="t-due" id="t-due-l">${kind === 'meeting' ? 'Meeting date' : 'Due date'}</label><input class="input" type="date" id="t-due" value="${esc(data.due_date || '')}"></div>
       </div>
       <div class="row">
         <div class="field"><label for="t-time">Time <span class="muted" style="font-weight:400">(optional)</span></label><input type="hidden" id="t-time" value="${esc(data.due_time || '')}"><div data-timepick></div></div>
@@ -1426,14 +1461,16 @@ function openTaskEditor(t = null, prefill = {}) {
     <div class="sheet-foot">
       ${editing ? `<button type="button" class="btn danger left" id="t-delete">${icon.trash(16)} Delete</button>` : ''}
       <button type="button" class="btn" data-close>Cancel</button>
-      <button type="submit" class="btn primary">${editing ? 'Save changes' : 'Create task'}</button>
+      <button type="submit" class="btn primary" id="t-submit">${editing ? 'Save changes' : kind === 'meeting' ? 'Create meeting' : 'Create task'}</button>
     </div></form>`, (ov) => {
     if (editing) { loadHistory(t, ov); renderRemarks(t, ov); bindTodoButton(t, ov); }
     // Platform picker follows the assignee's department; hidden when that department has none.
     let chosenPlat = data.platform_id || '';
+    let rem = null;
+    const assigneeId = () => kind === 'meeting' ? (editing ? t.created_by : state.me.id) : ((isManager() ? $('#t-assignee', ov).value : state.me.id) || null);
     const renderPlat = () => {
       const box = $('#plat-field', ov);
-      const assignee = person($('#t-assignee', ov).value || data.assigned_to);
+      const assignee = person(assigneeId() || data.assigned_to);
       const opts = platformsFor(assignee.department_id, data.platform_id);
       if (!opts.some((o) => o.id === chosenPlat)) chosenPlat = '';
       box.hidden = !opts.length;
@@ -1445,6 +1482,31 @@ function openTaskEditor(t = null, prefill = {}) {
       $('#t-plat', box)?.addEventListener('change', (e) => { chosenPlat = e.target.value; });
     };
     renderPlat();
+    // Meeting: pick the people; Task: pick the assignee.
+    const drawPeople = () => {
+      const box = $('#t-people', ov);
+      box.innerHTML = [...attendees].map(person).map((pp) => `<span class="tag-chip">${avatar(pp, 'sm')}${esc(pp.full_name)}<button type="button" data-unpeople="${esc(pp.id)}" aria-label="Remove ${esc(pp.full_name)}">${icon.x(12)}</button></span>`).join('');
+      $$('[data-unpeople]', box).forEach((b) => b.addEventListener('click', () => { attendees.delete(b.dataset.unpeople); drawPeople(); }));
+      $('#t-add-people', ov).innerHTML = `${icon.plus(14)} ${attendees.size ? 'Add more people' : 'Add people'}`;
+    };
+    $('#t-add-people', ov).addEventListener('click', (e) => {
+      const owner = assigneeId();
+      const pool = state.profiles.filter((pp) => pp.active && pp.id !== owner && !attendees.has(pp.id)).sort((a, b) => a.full_name.localeCompare(b.full_name));
+      if (!pool.length) return toast('Everyone is already added', '', 'blue', icon.people);
+      openMenu(e.currentTarget, pool.map((pp) => ({ label: pp.full_name, hint: orgLine(pp, pp.title || roleLabel(pp.role)), ic: false,
+        onClick: () => { attendees.add(pp.id); drawPeople(); } })), { title: 'Add to meeting', search: true, minWidth: 300 });
+    });
+    const applyKind = () => {
+      const m = kind === 'meeting';
+      $('#meet-field', ov).style.display = m ? '' : 'none';
+      $('#assignee-field', ov).style.display = m ? 'none' : '';
+      $('#t-due-l', ov).textContent = m ? 'Meeting date' : 'Due date';
+      $('#t-title', ov).placeholder = m ? 'What is the meeting about?' : 'What needs to be done?';
+      if (!editing) { $('#t-submit', ov).textContent = m ? 'Create meeting' : 'Create task'; $('.sheet-head h2', ov).textContent = m ? 'New meeting' : 'New task'; }
+      $$('[data-kind]', ov).forEach((b) => { const on = b.dataset.kind === kind; b.classList.toggle('active', on); b.setAttribute('aria-checked', String(on)); });
+      drawPeople(); renderPlat(); rem?.redraw();
+    };
+    $$('[data-kind]', ov).forEach((b) => b.addEventListener('click', () => { kind = b.dataset.kind; applyKind(); }));
     $$('.st-opt', ov).forEach((b) => b.addEventListener('click', () => {
       $('#t-status', ov).value = b.dataset.st;
       $$('.st-opt', ov).forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-checked', String(on)); });
@@ -1455,7 +1517,7 @@ function openTaskEditor(t = null, prefill = {}) {
     });
     $('#t-repeat', ov).addEventListener('change', (e) => { $('#t-repeat-hint', ov).textContent = e.target.value ? 'Next one is created when this is completed.' : ''; });
     mountTimePicker($('[data-timepick]', ov), $('#t-time', ov));
-    const rem = mountReminders($('[data-reminders]', ov), {
+    rem = mountReminders($('[data-reminders]', ov), {
       task: t, getDue: () => ({ date: $('#t-due', ov).value || ($('#t-time', ov).value ? localToday() : ''), time: $('#t-time', ov).value }),
       needDue: () => {
         if (!$('#t-due', ov).value) $('#t-due', ov).value = localToday();
@@ -1464,8 +1526,9 @@ function openTaskEditor(t = null, prefill = {}) {
         const ti = $('.tp-btn', ov); ti.classList.add('flash'); setTimeout(() => ti.classList.remove('flash'), 1400);
         toast('Due time set to ' + fmtTime($('#t-time', ov).value) + ' today', 'Change the date or time if needed; the reminder follows it.', 'blue', icon.clock);
       },
-      assigneeId: () => (isManager() ? $('#t-assignee', ov).value : state.me.id) || null,
+      assigneeId,
     });
+    applyKind();
     $('#t-assignee', ov).addEventListener('change', () => { renderPlat(); rem.redraw(); });
     ['#t-due', '#t-time'].forEach((sel) => ['change', 'input'].forEach((ev) => $(sel, ov).addEventListener(ev, () => {
       // Picking a time with no date means today.
@@ -1488,7 +1551,7 @@ function openTaskEditor(t = null, prefill = {}) {
       const payload = {
         title: $('#t-title', ov).value.trim(),
         description: $('#t-desc', ov).value.trim(),
-        assigned_to: isManager() ? $('#t-assignee', ov).value : state.me.id,
+        assigned_to: assigneeId(),
         priority: $('#t-prio', ov).value,
         due_date: $('#t-due', ov).value || ($('#t-time', ov).value ? localToday() : null),
         due_time: $('#t-time', ov).value || null,
@@ -1501,7 +1564,9 @@ function openTaskEditor(t = null, prefill = {}) {
       const rp = $('#t-repeat', ov).value || null;
       if (repeatReady() || rp) payload.repeat = rp;
       if (rp && !payload.due_date) payload.due_date = localToday();
-      if (!payload.title) { err.textContent = 'Give the task a title.'; return; }
+      if (kind === 'meeting' || (meetingsReady() && 'task_type' in data)) { payload.task_type = kind; payload.attendees = kind === 'meeting' ? [...attendees] : []; }
+      if (!payload.title) { err.textContent = kind === 'meeting' ? 'Give the meeting a title.' : 'Give the task a title.'; return; }
+      if (kind === 'meeting' && !attendees.size) { err.textContent = 'Add at least one person to the meeting.'; $('#t-add-people', ov).focus(); return; }
       if (!payload.assigned_to) { err.textContent = 'Choose who this task is for.'; $('#t-assignee', ov).focus(); return; }
       if (bad) { err.textContent = `"${bad.url}" is not a valid link.`; return; }
       const btn = $('button[type=submit]', ov); btn.disabled = true;
@@ -1511,12 +1576,13 @@ function openTaskEditor(t = null, prefill = {}) {
           Object.assign(byId(state.tasks, t.id), u);
           if (u.status === 'completed') await completeLinkedTodos(t.id);
           await rem.save(byId(state.tasks, t.id));
-          toast('Task updated', '', 'blue', icon.check);
+          toast(kind === 'meeting' ? 'Meeting updated' : 'Task updated', '', 'blue', icon.check);
         } else {
           const n = await store.createTask(payload);
           if (!byId(state.tasks, n.id)) state.tasks.unshift(n);
           await rem.save(n);
           const a = person(n.assigned_to);
+          if (isMeeting(n)) { toast('Meeting created', `Added to the list of ${namesLine(attendeesOf(n))}.`, 'green', icon.people); closeSheet(); route(); return; }
           toast('Task created', n.assigned_to === state.me.id ? 'Added to your list.' : `Assigned to ${a.full_name}.`, 'green', icon.check);
           if (n.assigned_to !== state.me.id && location.hash === '#/tasks') { location.hash = '#/assigned'; closeSheet(); return; }
         }
@@ -1908,7 +1974,8 @@ function openImport() {
 // =====================================================================
 function renderSettings() {
   const ready = state.settings !== null;
-  const bi = setting('bulk_import'), lv = setting('list_view');
+  const bi = setting('bulk_import'), lv = setting('list_view'), mt = setting('meetings');
+  const mtReady = meetingsReady();
   const sw = (id, on, label) => `<label class="switch" for="${id}"><input type="checkbox" role="switch" id="${id}" ${on ? 'checked' : ''} ${ready ? '' : 'disabled'} aria-label="${esc(label)}"><span class="slider"></span></label>`;
   $('#view').innerHTML = `
   <section class="content">
@@ -1931,6 +1998,18 @@ function renderSettings() {
         <div class="set-txt"><b>List view</b><span>Adds a List layout next to Board, Cards and People: one compact row per task with platform, priority, start and due dates, status and person.</span></div>
         ${sw('set-lv', lv.enabled, 'List view')}
       </div>
+      <div class="set-row">
+        <div class="set-ic tone-green">${icon.people(18)}</div>
+        <div class="set-txt"><b>Meetings with tagged people</b><span>Adds a Meeting option to New task. The person who creates it tags people; the meeting shows up in each of their lists and they can add remarks, but only the creator can mark it complete.</span>
+          ${ready && !mtReady ? `<div class="imp-warn" style="margin-top:8px">${icon.info(15)} Needs a one-time database update: run <b>supabase/migrations/017_meetings.sql</b> in Supabase (SQL Editor), then reload.</div>` : ''}
+          <div class="set-sub" ${mt.enabled ? '' : 'hidden'}><label for="set-mt-who">Who can create meetings</label>
+            <select class="select" id="set-mt-who" ${ready && mtReady ? '' : 'disabled'}>
+              <option value="admins" ${mt.who === 'admins' ? 'selected' : ''}>Admins only</option>
+              <option value="managers" ${mt.who === 'managers' ? 'selected' : ''}>Admins and managers</option>
+              <option value="everyone" ${mt.who === 'everyone' ? 'selected' : ''}>Everyone</option>
+            </select></div></div>
+        <label class="switch" for="set-mt"><input type="checkbox" role="switch" id="set-mt" ${mt.enabled ? 'checked' : ''} ${ready && mtReady ? '' : 'disabled'} aria-label="Meetings"><span class="slider"></span></label>
+      </div>
     </div>
   </section>`;
   const save = async (key, value, msg) => {
@@ -1944,6 +2023,8 @@ function renderSettings() {
   $('#set-bi').addEventListener('change', (e) => save('bulk_import', { ...bi, enabled: e.target.checked }, e.target.checked ? 'Bulk import turned on' : 'Bulk import turned off'));
   $('#set-bi-who').addEventListener('change', (e) => save('bulk_import', { ...bi, who: e.target.value }, 'Saved'));
   $('#set-lv').addEventListener('change', (e) => save('list_view', { enabled: e.target.checked }, e.target.checked ? 'List view turned on' : 'List view turned off'));
+  $('#set-mt').addEventListener('change', (e) => save('meetings', { ...mt, enabled: e.target.checked }, e.target.checked ? 'Meetings turned on' : 'Meetings turned off'));
+  $('#set-mt-who').addEventListener('change', (e) => save('meetings', { ...mt, who: e.target.value }, 'Saved'));
 }
 
 // =====================================================================
@@ -2858,7 +2939,7 @@ const dayOf = (iso) => new Date(iso + 'T00:00:00');
 const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
 const mondayOf = (d) => addDays(new Date(d.getFullYear(), d.getMonth(), d.getDate()), -((d.getDay() + 6) % 7));
 function calTasks() {
-  const mine = (t) => t.assigned_to === state.me.id, gave = (t) => t.created_by === state.me.id && !mine(t);
+  const mine = (t) => t.assigned_to === state.me.id || isAttendee(t), gave = (t) => t.created_by === state.me.id && !mine(t);
   return state.tasks.filter((t) => t.due_date && (cal.scope === 'mine' ? mine(t) : cal.scope === 'assigned' ? gave(t) : (isAdmin() || mine(t) || gave(t))));
 }
 function calState(t) {

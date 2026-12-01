@@ -1593,3 +1593,17 @@ textarea.textarea { resize: none; overflow-y: hidden; transition: none; }
 .imp-card-remark { display: flex; gap: 5px; align-items: flex-start; font-size: 12px; color: var(--text-2); background: var(--surface-2); padding: 6px 8px; border-radius: 8px; }
 .imp-card-remark svg { flex: none; margin-top: 1px; }
 .imp-table .lv-n input { vertical-align: middle; margin-right: 4px; }
+
+/* ---------- Meetings (tagged people) ---------- */
+.meet-chip { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border-radius: 8px; font-size: 12px; font-weight: 600;
+  background: var(--green-soft); color: var(--green); white-space: nowrap; }
+.lv-sub .meet-chip { height: 18px; padding: 0 6px; font-size: 11px; }
+.av-stack { display: inline-flex; align-items: center; flex: none; }
+.av-stack .avatar { box-shadow: 0 0 0 2px var(--surface); }
+.av-stack .avatar + .avatar { margin-left: -6px; }
+.av-stack .av-more { background: var(--surface-2, #e4e5e7); color: var(--text-2); font-weight: 700; }
+.kind-seg { align-self: start; width: max-content; max-width: 100%; }
+.kind-seg button { display: inline-flex; align-items: center; gap: 6px; }
+.kind-seg button:disabled { opacity: .45; cursor: not-allowed; }
+#meet-field .tag-chips:empty { display: none; }
+.ts-v > span.av-stack { display: inline-flex; }

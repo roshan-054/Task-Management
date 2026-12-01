@@ -51,7 +51,10 @@ function seed() {
     T('Demo call with Orion Labs', mSales, u4, 'not_started', 'medium', daysFromNow(-1)),
     T('Share route plan for field visits', mSales, u1, 'completed', 'medium', daysFromNow(-2), { completed_at: hoursAgo(24 * 1.5) }),
     T('Clean up my inbox rules', u1, u1, 'not_started', 'low', null),
+    { ...T('Weekly ops sync', mOps, mOps, 'not_started', 'medium', daysFromNow(1), { description: 'Go through the delivery schedule and open tickets.' }),
+      task_type: 'meeting', attendees: [u1.id, u2.id], due_time: '11:00' },
   ];
+  tasks.forEach((t) => { t.task_type ||= 'task'; t.attendees ||= []; });
   const platforms = ['Amazon', 'Custom', 'Other'].map((name) => ({ id: uid(), department_id: dOps, name, archived: false, created_at: now() }));
   [[0, 0], [1, 1], [2, 0], [3, 2]].forEach(([ti, pi]) => { tasks[ti].platform_id = platforms[pi].id; });
   return {
@@ -331,7 +334,7 @@ export class LocalAdapter {
 
   // ---------- tasks ----------
   canSee(me, t, db = this.db) {
-    return t.assigned_to === me.id || t.created_by === me.id || me.role === 'admin'
+    return t.assigned_to === me.id || t.created_by === me.id || me.role === 'admin' || (t.attendees || []).includes(me.id)
       || (db.task_remarks || []).some((r) => r.task_id === t.id && r.tagged.includes(me.id));
   }
   async listTasks() {
@@ -342,8 +345,29 @@ export class LocalAdapter {
     db.notifications.unshift({ id: uid(), user_id, task_id: task.id, type, message, read: false, created_at: now() });
     return db.notifications[0];
   }
+  // Meetings (mirrors migrations/017_meetings.sql): owned by the creator, attendees are other active people.
+  canCreateMeeting(db, me) {
+    const s = (db.app_settings || []).find((x) => x.key === 'meetings')?.value || {};
+    if (s.enabled === false) return false;
+    const who = s.who || 'everyone';
+    return who === 'admins' ? me.role === 'admin' : who === 'managers' ? ['admin', 'manager'].includes(me.role) : true;
+  }
+  cleanAttendees(db, list, owner) {
+    return [...new Set(list || [])].filter((id) => id !== owner && db.profiles.some((p) => p.id === id && p.active));
+  }
+  meetingWhen(t) {
+    if (!t.due_date) return '';
+    const d = new Date(t.due_date + 'T00:00:00').toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
+    if (!t.due_time) return ` on ${d}`;
+    const [h, m] = t.due_time.split(':').map(Number);
+    return ` on ${d} at ${String(h % 12 || 12).padStart(2, '0')}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
+  }
   async createTask(input) {
     const db = this.db; const me = this.me(db);
+    if (input.task_type === 'meeting') {
+      if (!this.canCreateMeeting(db, me)) throw new Error('Meetings are turned off for you. Ask an admin to enable them in Settings.');
+      input = { ...input, assigned_to: me.id, attendees: this.cleanAttendees(db, input.attendees, me.id) };
+    } else input = { ...input, task_type: 'task', attendees: [] };
     if (input.assigned_to !== me.id && !['admin', 'manager'].includes(me.role)) throw new Error('Members can only create tasks for themselves.');
     if (!input.title?.trim()) throw new Error('Give the task a title.');
     this.checkPlatform(db, input.platform_id, input.assigned_to, true);
@@ -354,6 +378,7 @@ export class LocalAdapter {
     db.task_events.push({ id: uid(), task_id: t.id, changed_by: me.id, from_status: null, to_status: t.status, created_at: now() });
     const notes = [];
     if (t.assigned_to !== me.id) notes.push(this.notify(db, t.assigned_to, t, 'assigned', `${me.full_name} assigned you "${t.title}"`));
+    if (t.task_type === 'meeting') t.attendees.forEach((u) => notes.push(this.notify(db, u, t, 'meeting', `${me.full_name} added you to the meeting "${t.title}"${this.meetingWhen(t)}`)));
     this.save(db);
     this.emit({ kind: 'task' });
     notes.forEach((n) => this.emit({ kind: 'notification', record: n }));
@@ -433,6 +458,7 @@ export class LocalAdapter {
     const t = db.tasks.find((x) => x.id === id);
     if (!t || !(t.assigned_to === me.id || t.created_by === me.id || me.role === 'admin')) throw new Error('You can only add remarks to this task.');
     if (me.id !== t.created_by && me.role !== 'admin') {
+      if (t.task_type === 'meeting') throw new Error('Only the person who created this meeting can change it. You can add remarks.');
       for (const k of Object.keys(patch))
         if (k !== 'status' && JSON.stringify(patch[k]) !== JSON.stringify(t[k]))
           throw new Error('This task was assigned to you. You can only update its status.');
@@ -441,6 +467,10 @@ export class LocalAdapter {
       throw new Error('Only managers can assign tasks to other people.');
     const old = { ...t };
     const { created_by, created_at, ...rest } = patch;
+    const nextType = rest.task_type || t.task_type || 'task';
+    if (nextType === 'meeting' && t.task_type !== 'meeting' && !this.canCreateMeeting(db, me)) throw new Error('Meetings are turned off for you. Ask an admin to enable them in Settings.');
+    if (nextType === 'meeting') { rest.assigned_to = t.created_by; rest.attendees = this.cleanAttendees(db, 'attendees' in rest ? rest.attendees : t.attendees, t.created_by); }
+    else if ('task_type' in rest) rest.attendees = [];
     const nextPlat = 'platform_id' in rest ? rest.platform_id : t.platform_id;
     const nextAssignee = 'assigned_to' in rest ? rest.assigned_to : t.assigned_to;
     if ((nextPlat || null) !== (t.platform_id || null) || nextAssignee !== t.assigned_to)
@@ -463,6 +493,15 @@ export class LocalAdapter {
     }
     if (t.assigned_to !== old.assigned_to && t.assigned_to !== t.created_by)
       notes.push(this.notify(db, t.assigned_to, t, 'assigned', `${me.full_name} assigned you "${t.title}"`));
+    if (t.task_type === 'meeting') {
+      const was = old.task_type === 'meeting' ? (old.attendees || []) : [];
+      t.attendees.filter((u) => !was.includes(u)).forEach((u) => notes.push(this.notify(db, u, t, 'meeting', `${me.full_name} added you to the meeting "${t.title}"${this.meetingWhen(t)}`)));
+      const stay = t.attendees.filter((u) => was.includes(u));
+      if (old.task_type === 'meeting' && t.status === 'completed' && old.status !== 'completed')
+        t.attendees.forEach((u) => notes.push(this.notify(db, u, t, 'completed', `${me.full_name} marked the meeting "${t.title}" as done`)));
+      else if (old.task_type === 'meeting' && (t.due_date !== old.due_date || (t.due_time || null) !== (old.due_time || null)))
+        stay.forEach((u) => notes.push(this.notify(db, u, t, 'meeting', `${me.full_name} moved the meeting "${t.title}"${t.due_date ? ' to' + this.meetingWhen(t).slice(3) : ' (no date now)'}`)));
+    }
     if (t.repeat && t.status === 'completed' && old.status !== 'completed' && !t.repeat_spawned) this.spawnNext(db, t);
     this.save(db);
     this.emit({ kind: 'task' });
@@ -524,7 +563,7 @@ export class LocalAdapter {
     db.task_remarks.push(r);
     const why = { issue: 'an issue', delay: 'a delay', dependency: 'a dependency' }[r.reason] || 'a blocker';
     const notes = tagged.map((u) => this.notify(db, u, t, 'tagged', `${me.full_name} tagged you on "${t.title}"${kind === 'blocker' ? ` (blocked by ${why})` : ''}`));
-    [...new Set([t.created_by, t.assigned_to])].filter((u) => u !== me.id && !tagged.includes(u)).forEach((u) =>
+    [...new Set([t.created_by, t.assigned_to, ...(t.attendees || [])])].filter((u) => u !== me.id && !tagged.includes(u)).forEach((u) =>
       notes.push(this.notify(db, u, t, kind === 'blocker' ? 'blocked' : 'remark',
         kind === 'blocker' ? `${me.full_name} flagged "${t.title}" as blocked by ${why}` : `${me.full_name} added a remark on "${t.title}"`)));
     this.save(db);
