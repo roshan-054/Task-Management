@@ -160,6 +160,12 @@ export class SupabaseAdapter {
     if (error) throw new Error(/app_settings|schema cache|does not exist/i.test(error.message) ? 'Settings need a one-time database update: run supabase/migrations/016_settings_and_import.sql in Supabase.' : error.message);
     return data;
   }
+  // Branding (migration 018) — works before sign-in too. Null when not available yet.
+  async getBranding() {
+    const { data, error } = await this.sb.rpc('get_branding');
+    if (error) { console.warn('branding:', error.message); return null; }
+    return data || {};
+  }
   async importTasks(rows) {
     const { data, error } = await this.sb.rpc('import_tasks', { p_rows: rows });
     if (error) throw new Error(/import_tasks|schema cache|Could not find the function/i.test(error.message) ? 'Bulk import needs a one-time database update: run supabase/migrations/016_settings_and_import.sql in Supabase.' : error.message);
