@@ -2096,15 +2096,15 @@ function renderSettings(page = '') {
       <div class="ios-label">App icon</div>
       <div class="ios-group">
         <div class="ios-row img-row"><img class="br-prev big ${b.icon ? 'custom' : 'default'}" src="${esc(appIcon())}" alt="Current app icon" width="52" height="52">
-          <span class="ios-main"><b>${b.icon ? 'Custom icon' : 'Default icon'}</b><small>Square image, ideally 512 × 512 px. PNG, JPG, SVG or WebP.</small></span>
+          <span class="ios-main"><b>${b.icon ? 'Custom icon' : 'Default icon'}</b><small>The logo in the sidebar, header, sign-in page and phone home screen.</small><small class="br-spec">Recommended: square PNG, 512 × 512 px (at least 192 × 192). JPG, SVG or WebP also work. Max 10 MB.</small></span>
           <span class="br-acts">${b.icon ? `<button class="btn sm" data-reset="icon" ${ready ? '' : 'disabled'}>Reset</button>` : ''}<button class="btn sm primary" data-pick="icon" ${ready ? '' : 'disabled'}>${icon.upload(14)}<span>${b.icon ? 'Change' : 'Upload'}</span></button></span></div>
       </div>
-      <p class="ios-foot">Used for the sidebar and header logo, the sign-in page and the home-screen app icon.</p>
+      <p class="ios-foot">Non-square images are centred on a transparent square, so leave a little space around the logo.</p>
 
       <div class="ios-label">Favicon</div>
       <div class="ios-group">
         <div class="ios-row img-row"><img class="br-prev small" src="${esc(b.favicon || b.icon || 'icons/favicon.svg')}" alt="Current favicon" width="32" height="32">
-          <span class="ios-main"><b>${b.favicon ? 'Custom favicon' : b.icon ? 'Same as app icon' : 'Default favicon'}</b><small>The small icon in the browser tab. Simple shapes look best at this size.</small></span>
+          <span class="ios-main"><b>${b.favicon ? 'Custom favicon' : b.icon ? 'Same as app icon' : 'Default favicon'}</b><small>The small icon in the browser tab. Simple shapes look best at this size.</small><small class="br-spec">Recommended: square PNG or SVG, 64 × 64 px (at least 32 × 32). ICO files are not supported. Max 10 MB.</small></span>
           <span class="br-acts">${b.favicon ? `<button class="btn sm" data-reset="favicon" ${ready ? '' : 'disabled'}>Reset</button>` : ''}<button class="btn sm primary" data-pick="favicon" ${ready ? '' : 'disabled'}>${icon.upload(14)}<span>${b.favicon ? 'Change' : 'Upload'}</span></button></span></div>
       </div>
       <p class="ios-foot">Phones that already added the app to the home screen keep the old icon until it is removed and added again.</p>
