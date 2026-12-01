@@ -106,6 +106,11 @@ const icon = {
   repeat: (s) => I('<path d="M17 2l3 3-3 3"/><path d="M4 11V9a4 4 0 014-4h12M7 22l-3-3 3-3"/><path d="M20 13v2a4 4 0 01-4 4H4"/>', s),
   dots: (s) => I('<circle cx="12" cy="5.5" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="12" cy="18.5" r="1.3"/>', s),
   chev: (s) => I('<path d="M6 9l6 6 6-6"/>', s),
+  checkmark: (s) => I('<path d="M5 12.5l4.5 4.5L19 7.5"/>', s),
+  chevR: (s) => I('<path d="M9.5 6l6 6-6 6"/>', s),
+  chevL: (s) => I('<path d="M14.5 6l-6 6 6 6"/>', s),
+  image: (s) => I('<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="M20.5 16l-5-5-9 8.5"/>', s),
+  brush: (s) => I('<path d="M14.5 4.5l5 5-8 8-5-5z"/><path d="M6.5 12.5c-2 .5-3 2-3 4.5 0 1 .2 2 .5 3 3.5 0 6-1 6.5-4"/>', s),
   report: (s) => I('<path d="M6 3.5h9l4 4v13H6z"/><path d="M9 17v-3M12 17v-6M15 17v-4"/>', s),
   copy: (s) => I('<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 00-2-2H6a2 2 0 00-2 2v8a2 2 0 002 2h2"/>', s),
   mail: (s) => I('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3.5 6.5L12 13l8.5-6.5"/>', s),
@@ -163,6 +168,78 @@ const canBulkImport = () => {
   if (s.enabled === false) return false;
   return s.who === 'everyone' || (s.who === 'admins' ? isAdmin() : isManager());
 };
+// ---------- Branding (Settings → Branding, migration 018) ----------
+// App name, app icon and favicon chosen by an admin. Cached in this browser so the
+// first paint (and the sign-in page) already shows them.
+const DEFAULT_ICON = 'icons/icon.svg';
+const DEFAULT_FAVICONS = [...document.querySelectorAll('link[rel~="icon"]')].map((l) => l.cloneNode());
+let brandValue = (() => { try { return JSON.parse(localStorage.getItem('taskflow-brand') || '{}') || {}; } catch { return {}; } })();
+const appName = () => String(brandValue.name || '').trim() || CONFIG.APP_NAME;
+const appIcon = () => brandValue.icon || DEFAULT_ICON;
+const customIcon = () => !!brandValue.icon;
+const brandImg = (cls, size) => `<img class="${cls}${customIcon() ? ' custom' : ''}" data-brand-icon src="${esc(appIcon())}" alt="" width="${size}" height="${size}">`;
+let manifestUrl = null;
+function setBranding(v) {
+  brandValue = v && typeof v === 'object' ? v : {};
+  try {
+    if (Object.keys(brandValue).length) localStorage.setItem('taskflow-brand', JSON.stringify(brandValue));
+    else localStorage.removeItem('taskflow-brand');
+  } catch {}
+  applyBranding();
+}
+function applyBranding() {
+  const name = appName(), ic = appIcon(), fav = brandValue.favicon || brandValue.icon;
+  document.querySelectorAll('[data-brand-name]').forEach((el) => { el.textContent = name; });
+  document.querySelectorAll('[data-brand-icon]').forEach((el) => { el.src = ic; el.classList.toggle('custom', customIcon()); });
+  if (state.me && $('.main')) updateCounts(); else document.title = name;
+  document.querySelector('meta[name="apple-mobile-web-app-title"]')?.setAttribute('content', name);
+  // Favicon: the custom one, else the app icon, else the built-in ones.
+  document.querySelectorAll('link[rel~="icon"]').forEach((l) => l.parentNode.removeChild(l));
+  const links = fav ? [Object.assign(document.createElement('link'), { rel: 'icon', href: fav })] : DEFAULT_FAVICONS.map((l) => l.cloneNode());
+  links.forEach((l) => document.head.appendChild(l));
+  const touch = document.querySelector('link[rel="apple-touch-icon"]');
+  if (touch) touch.href = brandValue.icon || 'icons/apple-touch-icon.png';
+  // Home-screen name and icon (phones that already installed the app keep the old one until it is added again).
+  const man = document.querySelector('link[rel="manifest"]');
+  if (man) {
+    if (manifestUrl) { URL.revokeObjectURL(manifestUrl); manifestUrl = null; }
+    if (brandValue.name || brandValue.icon) {
+      const base = new URL('./', location.href).href;
+      const type = (brandValue.icon || '').match(/^data:([^;]+)/)?.[1] || 'image/png';
+      const json = {
+        name, short_name: name.slice(0, 12), description: 'Team task management with live updates and KPI profiles.',
+        start_url: base, scope: base, display: 'standalone', background_color: '#f5f5f7', theme_color: '#0a84ff',
+        icons: brandValue.icon ? [{ src: brandValue.icon, sizes: '512x512', type, purpose: 'any' }]
+          : [192, 512].map((n) => ({ src: new URL(`icons/icon-${n}.png`, base).href, sizes: `${n}x${n}`, type: 'image/png' })),
+      };
+      manifestUrl = URL.createObjectURL(new Blob([JSON.stringify(json)], { type: 'application/manifest+json' }));
+      man.href = manifestUrl;
+    } else man.href = 'manifest.webmanifest';
+  }
+}
+// Read an image file, fit it into a transparent square and return a small data URL.
+async function imageToDataUrl(file, size, maxChars) {
+  if (!file || !/^image\//.test(file.type)) throw new Error('Choose an image file (PNG, JPG, SVG or WebP).');
+  if (file.size > 10 * 1024 * 1024) throw new Error('That image is larger than 10 MB. Choose a smaller one.');
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('Could not read that image. Try a PNG or JPG.')); i.src = url; });
+    const w = img.naturalWidth || size, h = img.naturalHeight || size;
+    const c = document.createElement('canvas'); c.width = c.height = size;
+    const ctx = c.getContext('2d'); ctx.imageSmoothingQuality = 'high';
+    const k = Math.min(size / w, size / h);
+    ctx.drawImage(img, (size - w * k) / 2, (size - h * k) / 2, w * k, h * k);
+    let out = c.toDataURL('image/png');
+    if (out.length > maxChars) { const webp = c.toDataURL('image/webp', 0.9); if (webp.startsWith('data:image/webp') && webp.length < out.length) out = webp; }
+    if (out.length > maxChars) {
+      const j = document.createElement('canvas'); j.width = j.height = size;
+      const jc = j.getContext('2d'); jc.fillStyle = '#fff'; jc.fillRect(0, 0, size, size); jc.drawImage(c, 0, 0);
+      out = j.toDataURL('image/jpeg', 0.85);
+    }
+    if (out.length > maxChars) throw new Error('That image is too detailed to use as an icon. Try a simpler logo.');
+    return out;
+  } finally { URL.revokeObjectURL(url); }
+}
 const canEditTask = (t) => t.created_by === state.me.id || isAdmin();
 // Meetings (migration 017): the creator tags people; each of them sees it in their list
 // and can add remarks, but only the creator can change it or mark it complete.
@@ -401,7 +478,7 @@ function renderAuth(mode = 'signin') {
   app().innerHTML = `
   <main class="auth">
     <div class="auth-card">
-      <img class="auth-logo" src="icons/icon.svg" alt="" width="64" height="64">
+      ${brandImg('auth-logo', 64)}
       <h1>${titles[mode][0]}</h1>
       <p class="lead">${titles[mode][1]}</p>
       <form class="stack" id="auth-form" novalidate>
@@ -514,6 +591,7 @@ async function loadAll() {
   ]);
   Object.assign(state, { profiles, departments, teams, tasks, notifications, remarks, platforms });
   state.settings = await store.listSettings().catch(() => null);
+  if (state.settings) setBranding(state.settings.find((x) => x.key === 'branding')?.value || {});
   try { state.todos = await store.listTodos(); state.personalError = ''; } catch (e) { state.todos = []; state.personalError = e.message; }
   await loadReminders();
   state.me = byId(profiles, state.me.id) || state.me;
@@ -610,7 +688,7 @@ function renderShell() {
   app().innerHTML = `
   <div class="shell">
     <aside class="sidebar">
-      <div class="brand"><img class="mark" src="icons/icon.svg" alt="" width="30" height="30">${esc(CONFIG.APP_NAME)}</div>
+      <div class="brand">${brandImg('mark', 30)}<span data-brand-name>${esc(appName())}</span></div>
       ${items.map((it) => it.section ? `<div class="nav-label">${esc(it.section)}</div>`
         : `<button class="nav-item" data-nav="${it.hash}">${it.ic()}<span>${esc(it.label)}</span>${it.count ? `<span class="count ${it.alert ? 'alert' : ''}" data-count="${it.hash}"></span>` : ''}</button>`).join('')}
       <div class="spacer"></div>
@@ -622,7 +700,7 @@ function renderShell() {
     </aside>
     <div class="main">
       <header class="topbar">
-        <div class="top-brand"><img class="mark" src="icons/icon.svg" alt="" width="26" height="26"><span>${esc(CONFIG.APP_NAME)}</span></div>
+        <div class="top-brand">${brandImg('mark', 26)}<span data-brand-name>${esc(appName())}</span></div>
         <div class="search">${icon.search(16)}<input id="search" placeholder="Search tasks" value="${esc(state.filter.q)}" aria-label="Search tasks"></div>
         <div class="grow"></div>
         <button class="icon-btn logout-btn only-sm" id="logout-top" aria-label="Log out" title="Log out">${icon.out(18)}</button>
@@ -643,7 +721,7 @@ function renderShell() {
   $('#tab-more').addEventListener('click', (e) => {
     const rest = navItems().filter((it) => !it.section && !MOBILE_MAIN.includes(it.hash));
     const h = location.hash || '#/tasks';
-    openMenu(e.currentTarget, rest.map((it) => ({ label: it.label, ic: it.ic, active: h === it.hash || (h.startsWith('#/kpi/') && it.hash === '#/team-kpi'),
+    openMenu(e.currentTarget, rest.map((it) => ({ label: it.label, ic: it.ic, active: h === it.hash || (h.startsWith('#/kpi/') && it.hash === '#/team-kpi') || (h.startsWith('#/settings/') && it.hash === '#/settings'),
       hint: it.count && it.count() ? `${it.count()} open` : '', onClick: () => { location.hash = it.hash; } })), { title: 'More' });
   });
   $('#new-task').addEventListener('click', () => openTaskEditor());
@@ -679,7 +757,7 @@ function updateCounts() {
   if (b) { b.textContent = unread > 9 ? '9+' : unread; b.classList.toggle('hidden', !unread); }
   if ($('.popover')) renderPopover();
   // Tab title and a banner that stays until notifications are read.
-  document.title = (unread ? `(${unread}) ` : '') + CONFIG.APP_NAME;
+  document.title = (unread ? `(${unread}) ` : '') + appName();
   renderAlertStrip();
 }
 function renderAlertStrip() {
@@ -818,7 +896,7 @@ function renderPopover() {
 function route() {
   if (!state.me) return;
   const h = location.hash || '#/tasks';
-  $$('[data-nav]').forEach((b) => b.classList.toggle('active', h === b.dataset.nav || (h.startsWith('#/kpi/') && b.dataset.nav === '#/team-kpi')));
+  $$('[data-nav]').forEach((b) => b.classList.toggle('active', h === b.dataset.nav || (h.startsWith('#/kpi/') && b.dataset.nav === '#/team-kpi') || (h.startsWith('#/settings/') && b.dataset.nav === '#/settings')));
   $('#tab-more')?.classList.toggle('active', !MOBILE_MAIN.includes(h));
   document.body.classList.toggle('has-inline-new', /^#\/(tasks|assigned|all|waiting|calendar)$/.test(h));
   closePopover(); closeMenu();
@@ -835,7 +913,7 @@ function route() {
   else if (h === '#/notes') renderNotes();
   else if (h === '#/people' && isManager()) renderPeople();
   else if (h === '#/platforms' && isManager()) renderPlatforms();
-  else if (h === '#/settings' && isAdmin()) renderSettings();
+  else if (/^#\/settings(\/[a-z-]+)?$/.test(h) && isAdmin()) renderSettings(h.slice(11));
   else location.hash = '#/tasks';
   updateCounts();
 }
@@ -1972,59 +2050,142 @@ function openImport() {
 // =====================================================================
 //  Settings (admins)
 // =====================================================================
-function renderSettings() {
+// Laid out like a phone's Settings app: grouped rows with an icon, a value and a
+// chevron, each opening its own page (#/settings/<page>) with a back button.
+const WHO_LABEL = { admins: 'Admins', managers: 'Managers', everyone: 'Everyone' };
+function renderSettings(page = '') {
   const ready = state.settings !== null;
   const bi = setting('bulk_import'), lv = setting('list_view'), mt = setting('meetings');
   const mtReady = meetingsReady();
-  const sw = (id, on, label) => `<label class="switch" for="${id}"><input type="checkbox" role="switch" id="${id}" ${on ? 'checked' : ''} ${ready ? '' : 'disabled'} aria-label="${esc(label)}"><span class="slider"></span></label>`;
-  $('#view').innerHTML = `
-  <section class="content">
-    <div class="page-head"><div><h1>Settings</h1><p>Turn features on or off for everyone in the company. Only admins see this page.</p></div></div>
-    ${ready ? '' : `<div class="imp-warn" style="margin-bottom:14px">${icon.info(15)} These switches need a one-time database update: run <b>supabase/migrations/016_settings_and_import.sql</b> in Supabase (SQL Editor), then reload. Until then the defaults below apply.</div>`}
-    <div class="card set-card">
-      <div class="set-row">
-        <div class="set-ic tone-blue">${icon.upload(18)}</div>
-        <div class="set-txt"><b>Bulk import from Google Sheets</b><span>Shows an Import button on task pages. Paste rows, upload an .xlsx or .csv, or use a sheet link, and every row becomes a task with its platform, priority, dates, status and remark.</span>
-          <div class="set-sub" ${bi.enabled ? '' : 'hidden'}><label for="set-bi-who">Who can import</label>
-            <select class="select" id="set-bi-who" ${ready ? '' : 'disabled'}>
-              <option value="admins" ${bi.who === 'admins' ? 'selected' : ''}>Admins only</option>
-              <option value="managers" ${bi.who === 'managers' ? 'selected' : ''}>Admins and managers</option>
-              <option value="everyone" ${bi.who === 'everyone' ? 'selected' : ''}>Everyone (team members import only for themselves)</option>
-            </select></div></div>
-        ${sw('set-bi', bi.enabled, 'Bulk import')}
+  const go = (p) => { location.hash = '#/settings' + (p ? '/' + p : ''); };
+  const sw = (id, on, label, enabled = ready) => `<label class="switch" for="${id}"><input type="checkbox" role="switch" id="${id}" ${on ? 'checked' : ''} ${enabled ? '' : 'disabled'} aria-label="${esc(label)}"><span class="slider"></span></label>`;
+  const tile = (tone, ic) => `<span class="ios-ic ${tone}">${ic(17)}</span>`;
+  const linkRow = (p, tone, ic, label, value, sub = '') => `
+    <button class="ios-row link" data-go="${p}">${tile(tone, ic)}
+      <span class="ios-main"><b>${esc(label)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</span>
+      <span class="ios-val">${esc(value)}</span><span class="ios-chev">${icon.chevR(16)}</span></button>`;
+  const checkRows = (name, cur, opts, enabled) => opts.map(([v, label]) => `
+    <label class="ios-row check ${enabled ? '' : 'disabled'}"><input type="radio" name="${name}" value="${v}" ${cur === v ? 'checked' : ''} ${enabled ? '' : 'disabled'}>
+      <span class="ios-main"><b>${esc(label)}</b></span><span class="ios-tick">${icon.checkmark(18)}</span></label>`).join('');
+  const head = (title, lead = '') => page
+    ? `<button class="ios-back" data-go="">${icon.chevL(20)}<span>Settings</span></button>
+       <div class="page-head ios-head"><div><h1>${esc(title)}</h1>${lead ? `<p>${lead}</p>` : ''}</div></div>`
+    : `<div class="page-head ios-head"><div><h1>${esc(title)}</h1><p>${lead}</p></div></div>`;
+  const needs016 = ready ? '' : `<div class="imp-warn ios-warn">${icon.info(15)} These switches need a one-time database update: run <b>supabase/migrations/016_settings_and_import.sql</b> in Supabase (SQL Editor), then reload. Until then the defaults below apply.</div>`;
+  let html = '';
+
+  if (page === 'branding') {
+    const b = brandValue;
+    html = `${head('Branding', 'Your company name and logo, shown to everyone.')}${needs016}
+      <div class="ios-group brand-prev" aria-label="Preview">
+        <div class="bp-tab"><img src="${esc(b.favicon || b.icon || 'icons/favicon.svg')}" alt="" width="16" height="16"><span>${esc(appName())}</span><i>${icon.x(11)}</i></div>
+        <div class="bp-body">
+          <div class="bp-side">${brandImg('mark', 30)}<b>${esc(appName())}</b></div>
+          <div class="bp-home"><img class="${customIcon() ? 'custom' : ''}" src="${esc(appIcon())}" alt="" width="58" height="58"><span>${esc(appName())}</span></div>
+        </div>
       </div>
-      <div class="set-row">
-        <div class="set-ic tone-purple">${icon.rows(18)}</div>
-        <div class="set-txt"><b>List view</b><span>Adds a List layout next to Board, Cards and People: one compact row per task with platform, priority, start and due dates, status and person.</span></div>
-        ${sw('set-lv', lv.enabled, 'List view')}
+      <p class="ios-foot">Preview: browser tab, sidebar and phone home screen.</p>
+
+      <div class="ios-label">App name</div>
+      <form class="ios-group" id="br-name-form">
+        <div class="ios-row field-row"><input class="ios-input" id="br-name" maxlength="40" value="${esc(b.name || '')}" placeholder="${esc(CONFIG.APP_NAME)}" aria-label="App name" ${ready ? '' : 'disabled'}>
+          <button class="btn sm primary" type="submit" ${ready ? '' : 'disabled'}>Save</button></div>
+      </form>
+      <p class="ios-foot">Shown in the sidebar, the browser tab, the sign-in page and under the home-screen icon. Leave empty for “${esc(CONFIG.APP_NAME)}”.</p>
+
+      <div class="ios-label">App icon</div>
+      <div class="ios-group">
+        <div class="ios-row img-row"><img class="br-prev big ${b.icon ? 'custom' : 'default'}" src="${esc(appIcon())}" alt="Current app icon" width="52" height="52">
+          <span class="ios-main"><b>${b.icon ? 'Custom icon' : 'Default icon'}</b><small>Square image, ideally 512 × 512 px. PNG, JPG, SVG or WebP.</small></span>
+          <span class="br-acts">${b.icon ? `<button class="btn sm" data-reset="icon" ${ready ? '' : 'disabled'}>Reset</button>` : ''}<button class="btn sm primary" data-pick="icon" ${ready ? '' : 'disabled'}>${icon.upload(14)}<span>${b.icon ? 'Change' : 'Upload'}</span></button></span></div>
       </div>
-      <div class="set-row">
-        <div class="set-ic tone-green">${icon.people(18)}</div>
-        <div class="set-txt"><b>Meetings with tagged people</b><span>Adds a Meeting option to New task. The person who creates it tags people; the meeting shows up in each of their lists and they can add remarks, but only the creator can mark it complete.</span>
-          ${ready && !mtReady ? `<div class="imp-warn" style="margin-top:8px">${icon.info(15)} Needs a one-time database update: run <b>supabase/migrations/017_meetings.sql</b> in Supabase (SQL Editor), then reload.</div>` : ''}
-          <div class="set-sub" ${mt.enabled ? '' : 'hidden'}><label for="set-mt-who">Who can create meetings</label>
-            <select class="select" id="set-mt-who" ${ready && mtReady ? '' : 'disabled'}>
-              <option value="admins" ${mt.who === 'admins' ? 'selected' : ''}>Admins only</option>
-              <option value="managers" ${mt.who === 'managers' ? 'selected' : ''}>Admins and managers</option>
-              <option value="everyone" ${mt.who === 'everyone' ? 'selected' : ''}>Everyone</option>
-            </select></div></div>
-        <label class="switch" for="set-mt"><input type="checkbox" role="switch" id="set-mt" ${mt.enabled ? 'checked' : ''} ${ready && mtReady ? '' : 'disabled'} aria-label="Meetings"><span class="slider"></span></label>
+      <p class="ios-foot">Used for the sidebar and header logo, the sign-in page and the home-screen app icon.</p>
+
+      <div class="ios-label">Favicon</div>
+      <div class="ios-group">
+        <div class="ios-row img-row"><img class="br-prev small" src="${esc(b.favicon || b.icon || 'icons/favicon.svg')}" alt="Current favicon" width="32" height="32">
+          <span class="ios-main"><b>${b.favicon ? 'Custom favicon' : b.icon ? 'Same as app icon' : 'Default favicon'}</b><small>The small icon in the browser tab. Simple shapes look best at this size.</small></span>
+          <span class="br-acts">${b.favicon ? `<button class="btn sm" data-reset="favicon" ${ready ? '' : 'disabled'}>Reset</button>` : ''}<button class="btn sm primary" data-pick="favicon" ${ready ? '' : 'disabled'}>${icon.upload(14)}<span>${b.favicon ? 'Change' : 'Upload'}</span></button></span></div>
       </div>
-    </div>
-  </section>`;
+      <p class="ios-foot">Phones that already added the app to the home screen keep the old icon until it is removed and added again.</p>
+      <input type="file" id="br-file" accept="image/png,image/jpeg,image/webp,image/svg+xml,image/gif" hidden>`;
+  } else if (page === 'bulk-import') {
+    html = `${head('Bulk import')}${needs016}
+      <div class="ios-group"><div class="ios-row">${tile('blue', icon.upload)}<span class="ios-main"><b>Bulk import from Google Sheets</b></span>${sw('set-bi', bi.enabled, 'Bulk import')}</div></div>
+      <p class="ios-foot">Shows an Import button on task pages. Paste rows, upload an .xlsx or .csv, or use a sheet link, and every row becomes a task with its platform, priority, dates, status and remark.</p>
+      ${bi.enabled ? `<div class="ios-label">Who can import</div>
+      <div class="ios-group">${checkRows('bi-who', bi.who, [['admins', 'Admins only'], ['managers', 'Admins and managers'], ['everyone', 'Everyone']], ready)}</div>
+      <p class="ios-foot">Team members can import tasks only for themselves.</p>` : ''}`;
+  } else if (page === 'meetings') {
+    html = `${head('Meetings')}${needs016}
+      ${ready && !mtReady ? `<div class="imp-warn ios-warn">${icon.info(15)} Needs a one-time database update: run <b>supabase/migrations/017_meetings.sql</b> in Supabase (SQL Editor), then reload.</div>` : ''}
+      <div class="ios-group"><div class="ios-row">${tile('green', icon.people)}<span class="ios-main"><b>Meetings with tagged people</b></span>${sw('set-mt', mt.enabled, 'Meetings', ready && mtReady)}</div></div>
+      <p class="ios-foot">Adds a Meeting option to New task. The person who creates it tags people; the meeting shows up in each of their lists and they can add remarks, but only the creator can mark it complete.</p>
+      ${mt.enabled ? `<div class="ios-label">Who can create meetings</div>
+      <div class="ios-group">${checkRows('mt-who', mt.who, [['admins', 'Admins only'], ['managers', 'Admins and managers'], ['everyone', 'Everyone']], ready && mtReady)}</div>` : ''}`;
+  } else {
+    if (page) { go(''); return; }
+    html = `${head('Settings', 'Changes apply to everyone in the company. Only admins see this page.')}${needs016}
+      <button class="ios-group ios-hero" data-go="branding">
+        <img class="hero-ic ${customIcon() ? 'custom' : ''}" src="${esc(appIcon())}" alt="" width="60" height="60">
+        <span class="ios-main"><b>${esc(appName())}</b><small>Branding: app name, icon and favicon</small></span>
+        <span class="ios-chev">${icon.chevR(16)}</span></button>
+
+      <div class="ios-label">General</div>
+      <div class="ios-group">
+        ${linkRow('branding', 'pink', icon.brush, 'Branding', brandValue.name || brandValue.icon || brandValue.favicon ? 'Custom' : 'Default')}
+      </div>
+
+      <div class="ios-label">Features</div>
+      <div class="ios-group">
+        ${linkRow('bulk-import', 'blue', icon.upload, 'Bulk import', bi.enabled ? WHO_LABEL[bi.who] || 'On' : 'Off', 'Google Sheets, .xlsx or .csv')}
+        <div class="ios-row">${tile('purple', icon.rows)}<span class="ios-main"><b>List view</b><small>Compact one-row-per-task layout</small></span>${sw('set-lv', lv.enabled, 'List view')}</div>
+        ${linkRow('meetings', 'green', icon.people, 'Meetings', !mtReady ? 'Needs update' : mt.enabled ? WHO_LABEL[mt.who] || 'On' : 'Off', 'Tag people on a meeting task')}
+      </div>
+      <p class="ios-foot">Turn features on or off for everyone in the company.</p>`;
+  }
+  $('#view').innerHTML = `<section class="content ios-set">${html}</section>`;
+
+  $$('[data-go]').forEach((b) => b.addEventListener('click', (e) => { e.preventDefault(); go(b.dataset.go); }));
   const save = async (key, value, msg) => {
     try {
       const s = await store.saveSetting(key, value);
       state.settings = [...(state.settings || []).filter((x) => x.key !== key), s];
+      if (key === 'branding') { setBranding(s.value); renderShell(); route(); }
       toast(msg, '', 'green', icon.check);
     } catch (ex) { fail(ex); }
-    renderSettings();
+    if (key !== 'branding') renderSettings(page);
   };
-  $('#set-bi').addEventListener('change', (e) => save('bulk_import', { ...bi, enabled: e.target.checked }, e.target.checked ? 'Bulk import turned on' : 'Bulk import turned off'));
-  $('#set-bi-who').addEventListener('change', (e) => save('bulk_import', { ...bi, who: e.target.value }, 'Saved'));
-  $('#set-lv').addEventListener('change', (e) => save('list_view', { enabled: e.target.checked }, e.target.checked ? 'List view turned on' : 'List view turned off'));
-  $('#set-mt').addEventListener('change', (e) => save('meetings', { ...mt, enabled: e.target.checked }, e.target.checked ? 'Meetings turned on' : 'Meetings turned off'));
-  $('#set-mt-who').addEventListener('change', (e) => save('meetings', { ...mt, who: e.target.value }, 'Saved'));
+  $('#set-bi')?.addEventListener('change', (e) => save('bulk_import', { ...bi, enabled: e.target.checked }, e.target.checked ? 'Bulk import turned on' : 'Bulk import turned off'));
+  $$('[name="bi-who"]').forEach((r) => r.addEventListener('change', () => save('bulk_import', { ...bi, who: r.value }, 'Saved')));
+  $('#set-lv')?.addEventListener('change', (e) => save('list_view', { enabled: e.target.checked }, e.target.checked ? 'List view turned on' : 'List view turned off'));
+  $('#set-mt')?.addEventListener('change', (e) => save('meetings', { ...mt, enabled: e.target.checked }, e.target.checked ? 'Meetings turned on' : 'Meetings turned off'));
+  $$('[name="mt-who"]').forEach((r) => r.addEventListener('change', () => save('meetings', { ...mt, who: r.value }, 'Saved')));
+
+  if (page === 'branding') {
+    // Only keep the keys that are set, so "Reset" really falls back to the default.
+    const saveBrand = (patch, msg) => {
+      const v = { ...brandValue, ...patch };
+      Object.keys(v).forEach((k) => { if (!v[k]) delete v[k]; });
+      return save('branding', v, msg);
+    };
+    $('#br-name-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const name = $('#br-name').value.trim().slice(0, 40);
+      saveBrand({ name }, name ? `Name changed to ${name}` : 'Name reset');
+    });
+    let picking = 'icon';
+    const file = $('#br-file');
+    $$('[data-pick]').forEach((b) => b.addEventListener('click', () => { picking = b.dataset.pick; file.value = ''; file.click(); }));
+    file.addEventListener('change', async () => {
+      const f = file.files[0]; if (!f) return;
+      try {
+        const data = picking === 'icon' ? await imageToDataUrl(f, 512, 680000) : await imageToDataUrl(f, 64, 190000);
+        await saveBrand({ [picking]: data }, picking === 'icon' ? 'App icon updated' : 'Favicon updated');
+      } catch (ex) { fail(ex); }
+    });
+    $$('[data-reset]').forEach((b) => b.addEventListener('click', () => saveBrand({ [b.dataset.reset]: '' }, b.dataset.reset === 'icon' ? 'App icon reset' : 'Favicon reset')));
+  }
 }
 
 // =====================================================================
@@ -2235,7 +2396,7 @@ async function renderPeople() {
     if (inv) openActivate(inv);
   }));
   $$('[data-copy]').forEach((b) => b.addEventListener('click', async () => {
-    const text = `You've been added to ${CONFIG.APP_NAME}. Open ${location.origin + location.pathname}, choose "Activate your account" and sign up with ${b.dataset.copy}.`;
+    const text = `You've been added to ${appName()}. Open ${location.origin + location.pathname}, choose "Activate your account" and sign up with ${b.dataset.copy}.`;
     try { await navigator.clipboard.writeText(text); toast('Invite message copied', 'Paste it into email or chat.', 'green', icon.check); } catch { prompt('Copy this message', text); }
   }));
   $$('[data-del-inv]').forEach((b) => b.addEventListener('click', async () => {
@@ -2626,7 +2787,7 @@ function reportText(r) {
   if (r.people.length > 1) { L.push(''); L.push('By person:'); r.people.forEach((x) => L.push(`• ${x.p.full_name}: ${x.done} completed, ${x.open} open${x.overdue ? `, ${x.overdue} overdue` : ''}`)); }
   if (r.doneIn.length) { L.push(''); L.push('Completed tasks:'); r.doneIn.forEach((t) => L.push(`✓ ${t.title} (${person(t.assigned_to).full_name}${platformOf(t.platform_id) ? ', ' + platformOf(t.platform_id).name : ''}) · ${fmtDate(localDay(t.completed_at))}${r.onTime(t) ? '' : ' · late'}`)); }
   if (r.overdue.length) { L.push(''); L.push('Overdue:'); r.overdue.forEach((t) => L.push(`! ${t.title} (${person(t.assigned_to).full_name}) · due ${fmtDate(t.due_date)}`)); }
-  L.push(''); L.push(`Prepared by ${state.me.full_name} with ${CONFIG.APP_NAME} on ${fmtDateTime(new Date().toISOString())}`);
+  L.push(''); L.push(`Prepared by ${state.me.full_name} with ${appName()} on ${fmtDateTime(new Date().toISOString())}`);
   return L.join('\n');
 }
 function reportCsv(r) {
@@ -2817,7 +2978,7 @@ function saveBlob(blob, name) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.rel = 'noopener';
   document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
 }
-const exportName = (ex, ext) => `${CONFIG.APP_NAME}-${ex.title}-${localToday()}`.replace(/[^\w-]+/g, '-').replace(/-+/g, '-').toLowerCase() + '.' + ext;
+const exportName = (ex, ext) => `${appName()}-${ex.title}-${localToday()}`.replace(/[^\w-]+/g, '-').replace(/-+/g, '-').toLowerCase() + '.' + ext;
 const latestRemark = (t) => remarksFor(t.id).slice().sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''))[0];
 const isLate = (t) => t.status !== 'completed' && dueInfo(t)?.state === 'overdue';
 function exportSummary(tasks) {
@@ -2850,7 +3011,7 @@ function exportXlsx(ex) {
   ws['!autofilter'] = { ref: `A1:J${rows.length + 1}` };
   const sm = exportSummary(ex.tasks);
   const info = X.utils.aoa_to_sheet([
-    [`${CONFIG.APP_NAME} · Task report`], [],
+    [`${appName()} · Task report`], [],
     ['List', ex.title], ['Due dates', exportRange(ex.tasks)], ['Team', exportScope()], ['Exported by', state.me.full_name], ['Exported on', fmtDateTime(new Date().toISOString()) + ' IST'], ['Filters', ex.filters.join(', ')], [],
     ['Total tasks', sm.total], ['Completed', sm.done], ['In progress', sm.prog], ['On hold', sm.hold], ['Overdue', sm.over],
   ], { cellDates: true });
@@ -2876,7 +3037,7 @@ function exportPdf(ex) {
   // header
   doc.setFillColor(26, 26, 26); doc.rect(0, 0, W, 6, 'F');
   doc.setFont('helvetica', 'bold'); doc.setFontSize(20); doc.setTextColor(...ink);
-  doc.text(txt(`${CONFIG.APP_NAME} · Task report`), M, 46);
+  doc.text(txt(`${appName()} · Task report`), M, 46);
   doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.setTextColor(...muted);
   doc.text(txt(`${ex.title}  ·  Due ${exportRange(ex.tasks)}  ·  ${exportScope()}`), M, 64);
   doc.text(txt(`Exported by ${state.me.full_name} on ${fmtDateTime(new Date().toISOString())} IST`), M, 78);
@@ -2925,7 +3086,7 @@ function exportPdf(ex) {
     doc.text(txt(`Filters: ${ex.filters.join(', ') || 'none'}`), M, H - 20, { maxWidth: W - 2 * M - 90 });
     doc.text(`Page ${i} of ${pages}`, W - M, H - 20, { align: 'right' });
   }
-  doc.setProperties({ title: `${ex.title} - task report`, author: state.me.full_name, creator: CONFIG.APP_NAME });
+  doc.setProperties({ title: `${ex.title} - task report`, author: state.me.full_name, creator: appName() });
   saveBlob(doc.output('blob'), exportName(ex, 'pdf'));
   toast('PDF ready', `${body.length} task${body.length === 1 ? '' : 's'} in the report.`, 'green', icon.download);
 }
@@ -3283,7 +3444,7 @@ function genPassword() {
 
 async function activateAccount(email, password, fullName) {
   const r = await store.activateMember(email, password, fullName);
-  try { await navigator.clipboard.writeText(`${CONFIG.APP_NAME}: ${location.origin + location.pathname}\nEmail: ${email}\nTemporary password: ${password}\nPlease change your password after signing in (click your name, bottom left).`); } catch {}
+  try { await navigator.clipboard.writeText(`${appName()}: ${location.origin + location.pathname}\nEmail: ${email}\nTemporary password: ${password}\nPlease change your password after signing in (click your name, bottom left).`); } catch {}
   toast('Account activated', r.needsConfirmation
     ? 'Login details copied. They must click the confirmation email first.'
     : 'Login details copied to your clipboard. Share them privately.', 'green', icon.check);
@@ -3439,7 +3600,7 @@ function openPersonEditor(p) {
         box.innerHTML = `<div class="small muted">Password set for ${esc(p.full_name)}. Share it privately:</div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><code class="pw-code">${esc(pw)}</code><button type="button" class="btn sm primary" id="p-pw-copy">Copy login details</button></div>`;
         $('#p-pw-copy', ov).addEventListener('click', async () => {
-          const text = `${CONFIG.APP_NAME}: ${location.origin + location.pathname}\nEmail: ${p.email}\nTemporary password: ${pw}\nPlease change it after signing in (click your name, bottom left).`;
+          const text = `${appName()}: ${location.origin + location.pathname}\nEmail: ${p.email}\nTemporary password: ${pw}\nPlease change it after signing in (click your name, bottom left).`;
           try { await navigator.clipboard.writeText(text); toast('Copied', 'Share it with them privately.', 'green', icon.check); } catch { prompt('Copy this', text); }
         });
         b.textContent = 'Password set'; setTimeout(() => { b.disabled = false; b.textContent = 'Set password'; }, 2500);
@@ -3551,6 +3712,8 @@ async function signOut() {
 (async function start() {
   try {
     store = await createDataStore();
+    // Branding is readable before sign-in, so the login page shows it too.
+    store.getBranding?.().then((v) => { if (v && !state.settings) setBranding(v); }).catch(() => {});
   } catch (e) {
     app().innerHTML = `<div class="auth"><div class="auth-card"><h1>Could not start</h1><p class="lead">${esc(e.message)}</p></div></div>`;
     return;

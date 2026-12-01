@@ -386,8 +386,10 @@ export class LocalAdapter {
   }
   // ---------- admin settings & bulk import (mirrors migrations/016_settings_and_import.sql) ----------
   async listSettings() { return clone(this.db.app_settings || []); }
+  async getBranding() { return clone((this.db.app_settings || []).find((s) => s.key === 'branding')?.value || {}); }
   async saveSetting(key, value) {
     const db = this.db; this.requireAdmin(db);
+    if (key === 'branding' && String(value?.name || '').length > 40) throw new Error('App name can be at most 40 characters');
     db.app_settings = (db.app_settings || []).filter((s) => s.key !== key);
     const s = { key, value, updated_by: this.me(db).id, updated_at: now() };
     db.app_settings.push(s); this.save(db); this.emit({ kind: 'directory' }); return clone(s);

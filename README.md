@@ -87,6 +87,7 @@ When a new version adds database changes, run the matching file in `supabase/mig
 | `015_lists_and_repeat.sql` | Several to-do lists per person (Google Tasks style) and repeating tasks (daily, weekdays, weekly, monthly): completing one creates the next |
 | `016_settings_and_import.sql` | Admin **Settings** page (turn bulk import and List view on or off, choose who can import), task start dates, and bulk import from a Google Sheet / Excel / CSV (completed rows keep their sheet dates; one alert per person) |
 | `017_meetings.sql` | **Meetings**: New task → Meeting lets the creator tag people. The meeting shows in each tagged person's My Tasks and Calendar; they can add remarks and set their own reminders, but only the creator (or an admin) can change it or mark it complete. Admins can switch meetings off or limit who creates them in **Settings** |
+| `018_branding.sql` | **Branding**: admins change the app name, app icon and favicon in **Settings → Branding**. Everyone sees it, including on the sign-in page, the browser tab and the home-screen icon |
 
 **Activating people from the panel with "Confirm email" on:** Supabase still sends them a confirmation email, and they must click it before their first sign-in. Supabase's built-in email service only sends a few emails per hour; if you add many people at once, set up custom SMTP under **Authentication → Emails**, or turn **Confirm email** off and use **Activate account now** when you add each person (so no invitation is left waiting for someone else to claim).
 
