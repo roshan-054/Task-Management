@@ -1675,3 +1675,4 @@ textarea.textarea { resize: none; overflow-y: hidden; transition: none; }
 }
 /* The sign-in page's "New here?" links share the .switch class with toggles. */
 .auth .switch { display: block; position: static; width: auto; height: auto; margin-top: 18px; }
+.ios-main small.br-spec { color: var(--text); font-weight: 500; margin-top: 2px; }
