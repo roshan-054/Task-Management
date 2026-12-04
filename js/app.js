@@ -2695,22 +2695,26 @@ function renderPlatforms() {
   $('#view').innerHTML = `
   <section class="content">
     <div class="page-head"><div><h1>Platforms</h1><p>${isAdmin() ? 'Each department has its own platform list. Managers can edit their own department\'s list.' : `The platform options people in ${esc(deptName(state.me.department_id))} can pick on a task.`}</p></div></div>
-    ${depts.length ? `<div class="grid ${depts.length > 1 ? 'cols-2' : ''}" style="align-items:start">${depts.map((d) => {
+    ${depts.length ? `<div class="plat-wrap">${depts.map((d) => {
       const active = state.platforms.filter((p) => p.department_id === d.id && !p.archived).sort((a, b) => a.name.localeCompare(b.name));
       const removed = state.platforms.filter((p) => p.department_id === d.id && p.archived).sort((a, b) => a.name.localeCompare(b.name));
       const can = canManagePlatforms(d.id);
-      return `<div class="card plat-card" data-dept="${esc(d.id)}"><h2>${esc(d.name)}</h2>
-        <div class="plat-list">${active.map((p) => `<div class="plat-row" data-rename-box>
-            <span class="plat-chip">${icon.tag(12)}<span data-name>${esc(p.name)}</span></span>
-            <span class="small muted">${usage(p.id) ? `${usage(p.id)} task${usage(p.id) === 1 ? '' : 's'}` : ''}</span>
-            ${can ? `<button class="icon-btn" data-plat-rename="${esc(p.id)}" data-current="${esc(p.name)}" aria-label="Rename ${esc(p.name)}" title="Rename">${icon.pencil(15)}</button>
-            <button class="icon-btn" data-plat-remove="${esc(p.id)}" aria-label="Remove ${esc(p.name)}" title="Remove">${icon.trash(15)}</button>` : ''}
-          </div>`).join('') || `<div class="small muted" style="padding:6px 2px">No platforms yet. The platform field stays hidden on tasks for this department until you add one.</div>`}</div>
+      const count = (id) => { const n = usage(id); return `<span class="plat-count${n ? '' : ' zero'}">${n}</span>`; };
+      return `<div class="card plat-card" data-dept="${esc(d.id)}">
+        <div class="plat-title"><h2>${esc(d.name)}</h2><span class="small muted">${active.length} platform${active.length === 1 ? '' : 's'}</span></div>
+        ${active.length ? `<div class="plat-list${can ? '' : ' ro'}" role="table" aria-label="Platforms in ${esc(d.name)}">
+          <div class="plat-row plat-head" role="row"><span role="columnheader">Platform</span><span role="columnheader" class="num">Tasks</span>${can ? '<span role="columnheader" class="acts"><span class="sr-only">Actions</span></span>' : ''}</div>
+          ${active.map((p) => `<div class="plat-row" role="row" data-rename-box>
+            <span class="plat-name" role="cell">${icon.tag(14)}<span data-name>${esc(p.name)}</span></span>
+            <span role="cell" class="num">${count(p.id)}</span>
+            ${can ? `<span role="cell" class="acts"><button class="icon-btn" data-plat-rename="${esc(p.id)}" data-current="${esc(p.name)}" aria-label="Rename ${esc(p.name)}" title="Rename">${icon.pencil(15)}</button><button class="icon-btn" data-plat-remove="${esc(p.id)}" aria-label="Remove ${esc(p.name)}" title="Remove">${icon.trash(15)}</button></span>` : ''}
+          </div>`).join('')}
+        </div>` : `<div class="small muted" style="padding:6px 2px">No platforms yet. The platform field stays hidden on tasks for this department until you add one.</div>`}
         ${can ? `<form class="plat-add" data-add-plat="${esc(d.id)}"><input class="input" maxlength="60" placeholder="Add a platform, e.g. Flipkart" aria-label="New platform for ${esc(d.name)}">
           <button class="btn primary sm" type="submit">${icon.plus(14)} Add</button></form>` : ''}
-        ${removed.length ? `<div class="small muted" style="margin-top:14px;font-weight:600">Removed (still shown on older tasks)</div>
-          ${removed.map((p) => `<div class="plat-row removed"><span class="plat-chip">${icon.tag(12)}${esc(p.name)}</span><span class="small muted">${usage(p.id) ? `${usage(p.id)} task${usage(p.id) === 1 ? '' : 's'}` : ''}</span>
-            ${can ? `<button class="btn ghost sm" data-plat-restore="${esc(p.id)}">Restore</button>` : ''}</div>`).join('')}` : ''}
+        ${removed.length ? `<div class="plat-sub">Removed (still shown on older tasks)</div>
+          <div class="plat-list${can ? '' : ' ro'}">${removed.map((p) => `<div class="plat-row removed"><span class="plat-name">${icon.tag(14)}<span>${esc(p.name)}</span></span><span class="num">${count(p.id)}</span>
+            ${can ? `<span class="acts"><button class="btn ghost sm" data-plat-restore="${esc(p.id)}">Restore</button></span>` : ''}</div>`).join('')}</div>` : ''}
       </div>`;
     }).join('')}</div>` : `<div class="empty"><h3>No department</h3><p>Ask an admin to put you in a department to manage its platforms.</p></div>`}
   </section>`;

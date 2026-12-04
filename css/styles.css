@@ -579,13 +579,31 @@ body.is-dragging .col-empty { border-color: var(--accent); color: var(--accent);
 .plat-pick button.on { background: var(--purple); border-color: var(--purple); color: #fff; }
 .plat-pick button.none.on { background: var(--surface-2); border-color: var(--surface-2); color: var(--text-2); }
 .plat-pick button:focus-visible { outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--purple) 30%, transparent); }
-.plat-list { display: grid; gap: 4px; }
-.plat-row { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 2px 4px; border-radius: 10px; }
-.plat-row:hover { background: var(--surface-2); }
-.plat-row > .small { margin-left: auto; }
-.plat-row.removed .plat-chip { filter: grayscale(1); opacity: .7; }
-.plat-row .rename-input { flex: 1; height: 30px; }
-.plat-row .icon-btn.armed { color: #fff; background: var(--red); }
+/* Platforms page: a plain list (name · tasks · actions) with a header row and dividers */
+.plat-wrap { display: grid; gap: 16px; max-width: 720px; }
+.plat-title { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.plat-title h2 { margin: 0; }
+.plat-list { --plat-cols: minmax(0, 1fr) 72px 76px; }
+.plat-list.ro { --plat-cols: minmax(0, 1fr) 72px; }
+.plat-row { display: grid; grid-template-columns: var(--plat-cols); align-items: center; gap: 8px; min-height: 44px; padding: 0 8px;
+  border-top: 1px solid var(--border); }
+.plat-row:not(.plat-head):hover { background: var(--surface-2); }
+.plat-head { min-height: 34px; border-top: 0; font-size: 12px; font-weight: 600; color: var(--text-2); }
+.plat-head + .plat-row { border-top-color: var(--border-strong); }
+.plat-list > .plat-row:last-child { border-bottom: 1px solid var(--border); }
+.plat-row .num { text-align: right; font-variant-numeric: tabular-nums; }
+.plat-row .acts { display: flex; justify-content: flex-end; gap: 2px; }
+.plat-row .acts .icon-btn { width: 32px; height: 32px; color: var(--text-2); }
+.plat-row .acts .icon-btn:hover { color: var(--text); }
+.plat-row .acts .icon-btn[data-plat-remove]:hover { color: var(--red); }
+.plat-name { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 14px; color: var(--text); }
+.plat-name svg { flex: none; color: var(--text-3); }
+.plat-name > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plat-count { font-size: 13px; color: var(--text); }
+.plat-count.zero { color: var(--text-3); }
+.plat-row.removed .plat-name { color: var(--text-2); }
+.plat-row .rename-input { height: 30px; min-width: 0; flex: 1; }
+.plat-sub { margin: 18px 0 4px; font-size: 12px; font-weight: 600; color: var(--text-2); }
 .plat-add { display: flex; gap: 8px; margin-top: 12px; }
 .plat-add .input { flex: 1; }
 
@@ -1862,3 +1880,4 @@ a.dept-title:hover h3 { text-decoration: underline; text-underline-offset: 3px; 
   .dept-hero h1 { font-size: 20px; }
 }
 @media (max-width: 640px) { .dept-tiles .card:last-child { grid-column: span 2; } }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
