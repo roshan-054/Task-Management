@@ -1675,3 +1675,10 @@ textarea.textarea { resize: none; overflow-y: hidden; transition: none; }
 }
 /* The sign-in page's "New here?" links share the .switch class with toggles. */
 .auth .switch { display: block; position: static; width: auto; height: auto; margin-top: 18px; }
+
+/* Card drag: a clean drag picture and no hover effects while dragging (keeps the cursor visible). */
+.tcard.drag-ghost { position: fixed; top: -10000px; left: -10000px; transform: none !important; animation: none !important; box-shadow: 0 0 0 1px var(--border); overflow: hidden; pointer-events: none; }
+.tcard.drag-ghost::before, .tcard.drag-ghost * { animation: none !important; }
+.tcard.drag-ghost .due-chip::after { display: none; }
+body.is-dragging .tcard:hover { transform: none; background: var(--surface); box-shadow: var(--card-shadow); }
+body.is-dragging .tcard:hover::before { width: 4px; }
