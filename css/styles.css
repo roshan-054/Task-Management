@@ -1137,10 +1137,13 @@ body { font-size: 14px; letter-spacing: 0; line-height: 1.43; }
 .tl-card { position: relative; flex: 0 0 var(--tl-w, 360px); max-width: var(--tl-w, 360px); background: var(--surface); border-radius: 16px; box-shadow: var(--card-shadow); display: flex; flex-direction: column;
   scroll-snap-align: start; transition: box-shadow .15s; }
 .tl-resize { position: absolute; top: 16px; bottom: 16px; right: -9px; width: 12px; z-index: 2; cursor: col-resize; touch-action: none; border-radius: 6px; outline: none; }
-.tl-resize::after { content: ''; position: absolute; top: 0; bottom: 0; left: 5px; width: 2px; border-radius: 2px; background: transparent; transition: background .15s; }
-.tl-resize:hover::after, .tl-resize:focus-visible::after, .tl-card.resizing .tl-resize::after { background: var(--border-strong); }
+.tl-resize::after { content: ''; position: absolute; top: 0; bottom: 0; left: 4px; width: 4px; border-radius: 4px; background: transparent; transition: background .15s, width .15s, left .15s; }
+.tl-resize::before { content: ''; position: absolute; top: 50%; left: 4px; width: 4px; height: 44px; margin-top: -22px; border-radius: 4px; background: var(--accent); opacity: .45; transition: opacity .15s; }
+.tl-card:hover .tl-resize::before { opacity: .8; }
+.tl-resize:hover::before, .tl-resize:focus-visible::before, .tl-card.resizing .tl-resize::before { opacity: 0; }
+.tl-resize:hover::after, .tl-resize:focus-visible::after, .tl-card.resizing .tl-resize::after { background: var(--accent); }
 body.tl-resizing { cursor: col-resize; user-select: none; }
-.tl-card.resizing { box-shadow: 0 0 0 1px var(--border-strong), var(--card-shadow); }
+.tl-card.resizing { box-shadow: 0 0 0 2px var(--accent), var(--card-shadow); }
 .tl-card.drop { box-shadow: 0 0 0 2px var(--accent), var(--card-shadow); }
 .tl-head { display: flex; align-items: center; gap: 8px; padding: 14px 8px 4px 16px; }
 .tl-name { flex: 1; min-width: 0; margin: 0; font-size: 16px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 6px; }
