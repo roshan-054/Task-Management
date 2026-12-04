@@ -2530,6 +2530,18 @@ async function renderTodos() {
   }
   drawTodos();
 }
+// To-do list widths: remembered per list on this device (drag the card's right edge or pick one from the list menu).
+const TL_WIDTHS = [{ label: 'Narrow', px: 300 }, { label: 'Medium', px: 360 }, { label: 'Wide', px: 480 }, { label: 'Extra wide', px: 640 }];
+const TL_DEFAULT_W = 360, TL_MIN_W = 260, TL_MAX_W = 960;
+const tlWidthKey = (listId) => listId || 'default';
+function tlWidths() { try { return JSON.parse(localStorage.getItem('taskflow-tl-widths') || '{}') || {}; } catch { return {}; } }
+function tlWidth(listId) { const w = Number(tlWidths()[tlWidthKey(listId)]); return w ? Math.min(TL_MAX_W, Math.max(TL_MIN_W, w)) : TL_DEFAULT_W; }
+function setTlWidth(listId, px) {
+  const all = tlWidths(); const k = tlWidthKey(listId);
+  if (!px || px === TL_DEFAULT_W) delete all[k]; else all[k] = Math.round(px);
+  try { localStorage.setItem('taskflow-tl-widths', JSON.stringify(all)); } catch {}
+}
+
 function drawTodos() {
   const hasPending = state.todos.some((t) => 'pending' in t) || store.mode === 'demo';
   const listsReady = Array.isArray(state.todoLists);
@@ -2559,7 +2571,8 @@ function drawTodos() {
     const pending = mine.filter((t) => !t.done && t.pending).sort((a, b) => (b.pending_at || '').localeCompare(a.pending_at || ''));
     const done = mine.filter((t) => t.done).sort((a, b) => (b.done_at || '').localeCompare(a.done_at || ''));
     const empty = !open.length && !pending.length;
-    return `<section class="tl-card" data-list="${esc(l.id)}">
+    return `<section class="tl-card" data-list="${esc(l.id)}" style="--tl-w:${tlWidth(l.id)}px">
+      <div class="tl-resize" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Resize ${esc(l.name)}" title="Drag to resize · double-click to reset"></div>
       <header class="tl-head">
         <h3 class="tl-name" ${l.id ? 'data-rename tabindex="0" title="Click to rename"' : ''}>${esc(l.name)}</h3>
         <span class="tl-count">${open.length || ''}</span>
@@ -2626,8 +2639,12 @@ function bindTodos(hasPending) {
     // list menu
     $('[data-list-menu]', cardEl).addEventListener('click', (e) => {
       const done = state.todos.filter((t) => todoListOf(t) === listId && t.done);
+      const cur = tlWidth(listId);
       openMenu(e.currentTarget, [
         ...(listId ? [{ label: 'Rename list', ic: icon.pencil, onClick: rename }] : []),
+        { group: 'Width' },
+        ...TL_WIDTHS.map((w) => ({ label: w.label, ic: null, active: cur === w.px, onClick: () => { setTlWidth(listId, w.px); cardEl.style.setProperty('--tl-w', w.px + 'px'); } })),
+        { group: '' },
         { label: `Clear completed (${done.length})`, ic: icon.check, onClick: async () => {
           if (!done.length) return toast('Nothing to clear', '', 'gray', icon.check);
           if (!await confirmDialog({ title: `Clear ${done.length} completed to-do${done.length === 1 ? '' : 's'}?`, confirm: 'Clear' })) return;
@@ -2639,6 +2656,27 @@ function bindTodos(hasPending) {
           try { await store.deleteTodoList(listId); state.todoLists = state.todoLists.filter((x) => x.id !== listId); state.todos = state.todos.filter((t) => t.list_id !== listId); refresh(); toast('List deleted', l.name, 'gray', icon.trash); } catch (ex) { fail(ex); }
         } }] : []),
       ], { title: l.name });
+    });
+    // resize by dragging the right edge (or arrow keys on the handle)
+    const handle = $('.tl-resize', cardEl);
+    const applyW = (px) => { const w = Math.min(TL_MAX_W, Math.max(TL_MIN_W, Math.round(px))); cardEl.style.setProperty('--tl-w', w + 'px'); return w; };
+    handle.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault(); handle.setPointerCapture(e.pointerId);
+      const x0 = e.clientX, w0 = cardEl.getBoundingClientRect().width; let w = w0;
+      cardEl.classList.add('resizing'); document.body.classList.add('tl-resizing');
+      const move = (ev) => { w = applyW(w0 + ev.clientX - x0); };
+      const up = () => {
+        handle.removeEventListener('pointermove', move); handle.removeEventListener('pointerup', up); handle.removeEventListener('pointercancel', up);
+        cardEl.classList.remove('resizing'); document.body.classList.remove('tl-resizing'); setTlWidth(listId, w);
+      };
+      handle.addEventListener('pointermove', move); handle.addEventListener('pointerup', up); handle.addEventListener('pointercancel', up);
+    });
+    handle.addEventListener('dblclick', () => { applyW(TL_DEFAULT_W); setTlWidth(listId, TL_DEFAULT_W); });
+    handle.addEventListener('keydown', (e) => {
+      const step = e.shiftKey ? 80 : 20;
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      e.preventDefault(); setTlWidth(listId, applyW(tlWidth(listId) + (e.key === 'ArrowRight' ? step : -step)));
     });
     $('[data-done]', cardEl)?.addEventListener('toggle', (e) => { e.target.open ? openDone.add(listId) : openDone.delete(listId); });
   });

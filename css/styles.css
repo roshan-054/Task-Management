@@ -1134,8 +1134,13 @@ body { font-size: 14px; letter-spacing: 0; line-height: 1.43; }
 
 /* ---- to-do lists (Google Tasks style) ---- */
 .tl-board { display: flex; gap: 16px; align-items: flex-start; overflow-x: auto; padding: 2px 2px 12px; scroll-snap-type: x proximity; }
-.tl-card { flex: 0 0 360px; max-width: 360px; background: var(--surface); border-radius: 16px; box-shadow: var(--card-shadow); display: flex; flex-direction: column;
+.tl-card { position: relative; flex: 0 0 var(--tl-w, 360px); max-width: var(--tl-w, 360px); background: var(--surface); border-radius: 16px; box-shadow: var(--card-shadow); display: flex; flex-direction: column;
   scroll-snap-align: start; transition: box-shadow .15s; }
+.tl-resize { position: absolute; top: 16px; bottom: 16px; right: -9px; width: 12px; z-index: 2; cursor: col-resize; touch-action: none; border-radius: 6px; outline: none; }
+.tl-resize::after { content: ''; position: absolute; top: 0; bottom: 0; left: 5px; width: 2px; border-radius: 2px; background: transparent; transition: background .15s; }
+.tl-resize:hover::after, .tl-resize:focus-visible::after, .tl-card.resizing .tl-resize::after { background: var(--border-strong); }
+body.tl-resizing { cursor: col-resize; user-select: none; }
+.tl-card.resizing { box-shadow: 0 0 0 1px var(--border-strong), var(--card-shadow); }
 .tl-card.drop { box-shadow: 0 0 0 2px var(--accent), var(--card-shadow); }
 .tl-head { display: flex; align-items: center; gap: 8px; padding: 14px 8px 4px 16px; }
 .tl-name { flex: 1; min-width: 0; margin: 0; font-size: 16px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 6px; }
@@ -1233,6 +1238,7 @@ body { font-size: 14px; letter-spacing: 0; line-height: 1.43; }
 @media (max-width: 640px) {
   .tl-board { flex-direction: column; align-items: stretch; overflow: visible; gap: 12px; }
   .tl-card, .tl-newcard { flex: none; max-width: none; width: 100%; }
+  .tl-resize { display: none; }
   .tl-newcard { min-height: 64px; grid-auto-flow: column; }
   .tl-row { padding: 10px 6px 10px 10px; }
   .tl-check { width: 22px; height: 22px; }
@@ -1347,6 +1353,7 @@ select.xsel-native { display: none !important; }
 .fmenu-search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .fmenu-search input { flex: 1; border: 0; outline: none; background: none; font: inherit; font-size: 14px; padding: 8px 0; color: var(--text); min-width: 0; }
 .fmenu-group { font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: .04em; color: var(--text-3); padding: 10px 10px 4px; }
+.fmenu-group:empty { padding: 0; margin: 4px 8px; border-top: 1px solid var(--border); }
 .fmenu-none { padding: 12px 10px; color: var(--text-3); font-size: 13px; }
 .fmenu.compact .fmenu-item { padding: 8px 10px; font-size: 14px; gap: 8px; }
 .fmenu.compact .fmenu-item .fm-label { font-weight: 500; }
