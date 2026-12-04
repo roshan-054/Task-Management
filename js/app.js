@@ -2418,6 +2418,66 @@ async function renderTeamKpi() {
 // =====================================================================
 //  People & teams
 // =====================================================================
+// Departments & teams (admins): one card per department with its leads, a few
+// task numbers and a list of its teams (people · open tasks · actions).
+const DEPT_TONES = ['blue', 'purple', 'green', 'orange', 'teal', 'pink'];
+function deptTone(id) { let h = 0; for (const c of String(id)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return DEPT_TONES[h % DEPT_TONES.length]; }
+const deptInitials = (name) => (name.trim().split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w[0])).slice(0, 2).map((w) => w[0]).join('') || name.trim().slice(0, 2)).toUpperCase();
+function deptSection(live) {
+  const today = todayISO();
+  const tasks = state.tasks.filter((t) => !isMeeting(t));
+  const numbers = (ids) => {
+    const set = new Set(ids);
+    const mine = tasks.filter((t) => set.has(t.assigned_to));
+    const open = mine.filter((t) => t.status !== 'completed');
+    return { open: open.length, overdue: open.filter((t) => t.due_date && t.due_date < today).length, done: mine.length - open.length };
+  };
+  const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+  const cards = state.departments.map((d) => {
+    const teams = state.teams.filter((t) => t.department_id === d.id).sort((a, b) => a.name.localeCompare(b.name));
+    const people = live.filter((p) => p.department_id === d.id);
+    const leads = people.filter((p) => p.active && (p.role === 'manager' || p.role === 'admin'));
+    const loose = people.filter((p) => !p.team_id || !teams.some((t) => t.id === p.team_id));
+    const n = numbers(people.map((p) => p.id));
+    const row = (name, ps, extra = '') => {
+      const tn = numbers(ps.map((p) => p.id));
+      return `<span class="dept-team-name"><span data-name>${name}</span></span>
+        <span class="dept-team-people">${ps.length ? avatarStack(ps, 3) : ''}<span class="num${ps.length ? '' : ' zero'}">${ps.length}</span></span>
+        <span class="num${tn.open ? '' : ' zero'}">${tn.open}</span>${extra}`;
+    };
+    return `<article class="card dept-card" data-dept-card="${esc(d.id)}">
+      <header class="dept-head" data-rename-box>
+        <span class="dept-badge tone-${deptTone(d.id)}" aria-hidden="true">${esc(deptInitials(d.name))}</span>
+        <div class="dept-title"><h3 data-name>${esc(d.name)}</h3><span class="small muted">${plural(teams.length, 'team')} · ${plural(people.length, 'person', 'people')}</span></div>
+        <div class="dept-acts">
+          <button class="icon-btn" data-edit-dept="${esc(d.id)}" data-current="${esc(d.name)}" aria-label="Rename ${esc(d.name)}" title="Rename">${icon.pencil(15)}</button>
+          <button class="icon-btn danger" data-del-dept="${esc(d.id)}" aria-label="Delete ${esc(d.name)}" title="Delete">${icon.trash(15)}</button>
+        </div>
+      </header>
+      <div class="dept-leads">${leads.length ? `${avatarStack(leads, 3)}<span class="small"><span class="muted">Led by</span> ${esc(namesLine(leads.slice(0, 2)))}${leads.length > 2 ? ` +${leads.length - 2}` : ''}</span>` : '<span class="small muted">No manager in this department yet</span>'}</div>
+      <div class="dept-stats">
+        <div><b>${people.length}</b><span>People</span></div>
+        <div><b>${n.open}</b><span>Open tasks</span></div>
+        <div class="${n.overdue ? 'warn' : ''}"><b>${n.overdue}</b><span>Overdue</span></div>
+        <div><b>${n.done}</b><span>Completed</span></div>
+      </div>
+      <div class="dept-teams">
+        <div class="dept-team dept-team-headrow"><span>Teams</span><span class="num">People</span><span class="num">Open</span><span></span></div>
+        ${teams.map((t) => `<div class="dept-team" data-rename-box>${row(esc(t.name), people.filter((p) => p.team_id === t.id), `
+          <span class="dept-team-acts"><button class="icon-btn" data-edit-team="${esc(t.id)}" data-current="${esc(t.name)}" aria-label="Rename ${esc(t.name)}" title="Rename">${icon.pencil(14)}</button><button class="icon-btn danger" data-del-team="${esc(t.id)}" aria-label="Delete ${esc(t.name)}" title="Delete">${icon.trash(14)}</button></span>`)}</div>`).join('')
+          || '<div class="dept-team-empty small muted">No teams yet. Add one below to group people in this department.</div>'}
+        ${teams.length && loose.length ? `<div class="dept-team loose">${row('<i>Not in a team</i>', loose, '<span></span>')}</div>` : ''}
+      </div>
+      <form class="team-form dept-add" data-dept="${esc(d.id)}"><input class="input" maxlength="60" placeholder="New team in ${esc(d.name)}" aria-label="New team in ${esc(d.name)}"><button class="btn sm" type="submit">${icon.plus(14)} Add team</button></form>
+    </article>`;
+  }).join('');
+  return `<section class="dept-section">
+    <div class="dept-section-head"><div><h2>Departments & teams</h2><p class="small muted">${state.departments.length ? `${plural(state.departments.length, 'department')} · ${plural(state.teams.length, 'team')}` : 'Create a department, then add its teams.'}</p></div>
+      <form id="dept-form" class="dept-new"><input class="input" id="dept-name" maxlength="60" placeholder="New department" aria-label="New department name"><button class="btn primary sm" type="submit">${icon.plus(14)} Add department</button></form></div>
+    ${state.departments.length ? `<div class="dept-grid">${cards}</div>` : `<div class="card dept-empty"><span class="dept-badge tone-gray">${icon.team ? icon.team(18) : ''}</span><div><b>No departments yet</b><div class="small muted">Add your first department above. Each one gets its own card with its teams, people and task numbers.</div></div></div>`}
+  </section>`;
+}
+
 async function renderPeople() {
   try { state.invitations = await store.listInvitations(); } catch (e) { state.invitations = []; }
   const live = state.profiles.filter((p) => !p.deleted_at);
@@ -2430,7 +2490,8 @@ async function renderPeople() {
   <section class="content">
     <div class="page-head"><div><h1>People & Teams</h1><p>${isAdmin() ? 'Add people, set roles and organise departments and teams.' : `Add members to ${esc(deptName(state.me.department_id))}.`}</p></div>
       <button class="btn primary" id="invite-btn">${icon.plus(16)} Add person</button></div>
-    <div class="grid ${isAdmin() ? 'cols-2' : ''}" style="align-items:start">
+    ${isAdmin() ? deptSection(live) : ''}
+    <div class="grid" style="align-items:start">
       <div class="card"><h2>Directory</h2>
         ${depts.map((d) => {
           const inDept = visible.filter((p) => p.department_id === d.id);
@@ -2445,19 +2506,6 @@ async function renderPeople() {
         }).join('')}
         ${isAdmin() && visible.some((p) => !p.department_id) ? `<div class="group-title">No department</div>${visible.filter((p) => !p.department_id).map((p) => personRow(p, roleTone)).join('')}` : ''}
       </div>
-      ${isAdmin() ? `<div class="card"><h2>Departments & teams</h2>
-        <form id="dept-form" style="display:flex;gap:8px;margin-bottom:14px"><input class="input" id="dept-name" placeholder="New department"><button class="btn">Add</button></form>
-        ${state.departments.map((d) => `
-          <div style="padding:10px 0;border-top:1px solid var(--border)">
-            <div style="display:flex;align-items:center;gap:8px" data-rename-box><b style="flex:1" data-name>${esc(d.name)}</b>
-              <button class="icon-btn" data-edit-dept="${esc(d.id)}" data-current="${esc(d.name)}" aria-label="Rename department" title="Rename">${icon.pencil(16)}</button>
-              <button class="icon-btn" data-del-dept="${esc(d.id)}" aria-label="Delete department">${icon.trash(16)}</button></div>
-            <div style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0">
-              ${state.teams.filter((t) => t.department_id === d.id).map((t) => `<span class="chip" style="cursor:default" data-rename-box><span data-name>${esc(t.name)}</span><button class="icon-btn" style="width:20px;height:20px" data-edit-team="${esc(t.id)}" data-current="${esc(t.name)}" aria-label="Rename team" title="Rename">${icon.pencil(12)}</button><button class="icon-btn" style="width:20px;height:20px" data-del-team="${esc(t.id)}" aria-label="Delete team">${icon.x(12)}</button></span>`).join('')}
-            </div>
-            <form class="team-form" data-dept="${esc(d.id)}" style="display:flex;gap:8px"><input class="input" placeholder="New team in ${esc(d.name)}" style="padding:8px 12px"><button class="btn sm">Add team</button></form>
-          </div>`).join('')}
-      </div>` : ''}
     </div>
     ${pending.length ? `<div class="card" style="margin-top:16px"><h2>Waiting to activate</h2>
       ${pending.map((i) => `<div class="list-row"><div class="avatar" style="background:var(--gray)">${esc(initials(i.full_name || i.email))}</div>
