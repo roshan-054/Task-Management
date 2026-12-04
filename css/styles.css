@@ -437,6 +437,12 @@ svg { flex-shrink: 0; }
 .col-body { display: grid; gap: 10px; }
 .col-empty { border: 1.5px dashed var(--border-strong); border-radius: 14px; padding: 22px 10px; text-align: center; color: var(--text-3); font-size: 13px; }
 body.is-dragging .col-empty { border-color: var(--accent); color: var(--accent); }
+.col-more { display: flex; gap: 6px; margin-top: 10px; }
+.col-more-btn { flex: 1; font: inherit; font-size: 13px; font-weight: 600; color: var(--text-2); background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 9px 10px; cursor: pointer; transition: background 0.15s, color 0.15s, border-color 0.15s; }
+.col-more-btn span { font-weight: 500; color: var(--text-3); }
+.col-more-btn:hover { color: var(--text); border-color: var(--border-strong); }
+.col-more-btn.quiet { flex: 0 0 auto; background: none; border-color: transparent; color: var(--text-3); }
+.col-more-btn.quiet:hover { color: var(--text-2); background: var(--surface); }
 @media (max-width: 860px) { .board { grid-template-columns: repeat(4, 82vw); } }
 
 /* cards */
