@@ -1001,17 +1001,17 @@ body { font-size: 14px; letter-spacing: 0; line-height: 1.43; }
 .tcard.is-overdue { --edge: #e22c38; --edge-soft: rgba(226, 44, 56, .2); }
 .tcard::before { width: 4px; background: var(--edge); transition: width .22s var(--ease), box-shadow .22s; border-radius: 12px 0 0 12px; }
 .tcard:hover, .tcard:focus-visible {
-  transform: translateY(-3px);
-  background: linear-gradient(90deg, var(--edge-soft), transparent 38%), var(--surface);
-  box-shadow: 0 0 0 1.5px var(--edge), 0 10px 24px -8px var(--edge-soft), 0 4px 12px rgba(0, 0, 0, .12);
+  transform: translateY(-2px);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--edge-soft) 35%, transparent), transparent 22%), var(--surface);
+  box-shadow: 0 0 0 1px var(--edge-soft), 0 6px 16px -6px rgba(0, 0, 0, .14);
 }
-.tcard:hover::before, .tcard:focus-visible::before { width: 7px; box-shadow: 0 0 14px 1px var(--edge); }
+.tcard:hover::before, .tcard:focus-visible::before { width: 5px; }
 .tcard:active { transform: translateY(-1px) scale(.995); }
 /* In progress: a light moves along the edge. Overdue: the edge pulses. */
 .tcard.st-in_progress:not(.is-overdue)::before { background: linear-gradient(180deg, var(--edge) 0%, #7fb2ff 50%, var(--edge) 100%); background-size: 100% 200%; animation: edge-flow 2.4s linear infinite; }
-.tcard.is-overdue::before { animation: edge-pulse 1.6s ease-in-out infinite; }
+/* Overdue stays calm: a steady red edge plus the overdue pill, no pulsing glow. */
+.tcard.is-overdue .due-overdue { animation: none; }
 @keyframes edge-flow { from { background-position: 0 0; } to { background-position: 0 200%; } }
-@keyframes edge-pulse { 50% { box-shadow: 0 0 12px 2px var(--edge); opacity: .75; } }
 .tcard.st-completed { opacity: .85; }
 .tcard.st-completed:hover { opacity: 1; }
 @media (prefers-reduced-motion: reduce) { .tcard::before { animation: none !important; } }
