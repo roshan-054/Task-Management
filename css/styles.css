@@ -437,6 +437,12 @@ svg { flex-shrink: 0; }
 .col-body { display: grid; gap: 10px; }
 .col-empty { border: 1.5px dashed var(--border-strong); border-radius: 14px; padding: 22px 10px; text-align: center; color: var(--text-3); font-size: 13px; }
 body.is-dragging .col-empty { border-color: var(--accent); color: var(--accent); }
+.col-more { display: flex; gap: 6px; margin-top: 10px; }
+.col-more-btn { flex: 1; font: inherit; font-size: 13px; font-weight: 600; color: var(--text-2); background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 9px 10px; cursor: pointer; transition: background 0.15s, color 0.15s, border-color 0.15s; }
+.col-more-btn span { font-weight: 500; color: var(--text-3); }
+.col-more-btn:hover { color: var(--text); border-color: var(--border-strong); }
+.col-more-btn.quiet { flex: 0 0 auto; background: none; border-color: transparent; color: var(--text-3); }
+.col-more-btn.quiet:hover { color: var(--text-2); background: var(--surface); }
 @media (max-width: 860px) { .board { grid-template-columns: repeat(4, 82vw); } }
 
 /* cards */
@@ -1721,4 +1727,64 @@ body.is-dragging .tcard:hover::before { width: 4px; }
 .draft-discard { border: 0; background: none; color: var(--accent); font: inherit; font-weight: 500; cursor: pointer; padding: 2px 4px; border-radius: 6px; }
 .draft-discard:hover { background: var(--accent-soft); }
 .draft-status { align-self: center; font-size: 12px; color: var(--text-3); }
+
+/* People & Teams: one card per department (header, leads, task numbers, team list) */
+.dept-section { margin-bottom: 20px; }
+.dept-section-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px 16px; flex-wrap: wrap; margin-bottom: 12px; }
+.dept-section-head h2 { font-size: 17px; font-weight: 600; margin: 0; letter-spacing: -0.01em; }
+.dept-section-head p { margin: 2px 0 0; }
+.dept-new { display: flex; gap: 8px; flex: 0 1 380px; }
+.dept-new .input { flex: 1; min-width: 0; height: 36px; padding: 0 12px; }
+.dept-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 16px; align-items: start; }
+.dept-card { display: flex; flex-direction: column; gap: 14px; padding: 18px; }
+.card + .dept-card { margin-top: 0; }
+.dept-head { display: flex; align-items: center; gap: 12px; }
+.dept-badge { --t: var(--accent); width: 40px; height: 40px; border-radius: 12px; flex: none; display: grid; place-items: center;
+  font-size: 14px; font-weight: 700; letter-spacing: .02em; color: var(--t); background: color-mix(in srgb, var(--t) 13%, transparent); }
+.dept-badge.tone-blue { --t: var(--accent); } .dept-badge.tone-purple { --t: var(--purple); } .dept-badge.tone-green { --t: #2fa557; }
+.dept-badge.tone-orange { --t: #e08600; } .dept-badge.tone-teal { --t: #1b9aaa; } .dept-badge.tone-pink { --t: #d6487e; } .dept-badge.tone-gray { --t: var(--gray); }
+:root[data-theme="dark"] .dept-badge.tone-green { --t: var(--green); } :root[data-theme="dark"] .dept-badge.tone-orange { --t: var(--orange); }
+:root[data-theme="dark"] .dept-badge.tone-teal { --t: #5ac8d8; } :root[data-theme="dark"] .dept-badge.tone-pink { --t: #ff6fa3; }
+.dept-title { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.dept-title h3 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dept-title .rename-input { height: 32px; }
+.dept-acts { display: flex; gap: 2px; }
+.dept-card .icon-btn { width: 32px; height: 32px; color: var(--text-2); }
+.dept-card .icon-btn:hover { color: var(--text); }
+.dept-card .icon-btn.danger:hover { color: var(--red); }
+.dept-leads { display: flex; align-items: center; gap: 8px; min-height: 22px; }
+.dept-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.dept-stats > div { display: flex; flex-direction: column; gap: 1px; padding: 9px 12px; }
+.dept-stats > div + div { border-left: 1px solid var(--border); }
+.dept-stats b { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.dept-stats span { font-size: 11.5px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dept-stats .warn b { color: var(--red); }
+.dept-teams { --dt-cols: minmax(0, 1fr) 86px 44px 68px; }
+.dept-team { display: grid; grid-template-columns: var(--dt-cols); align-items: center; gap: 8px; min-height: 42px; padding: 0 6px; border-top: 1px solid var(--border); }
+.dept-team:not(.dept-team-headrow):hover { background: var(--surface-2); }
+.dept-team-headrow { min-height: 30px; border-top: 0; font-size: 12px; font-weight: 600; color: var(--text-2); }
+.dept-team:last-child { border-bottom: 1px solid var(--border); }
+.dept-team .num { text-align: right; font-size: 13px; font-variant-numeric: tabular-nums; }
+.dept-team .num.zero { color: var(--text-3); }
+.dept-team-name { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 14px; font-weight: 500; }
+.dept-team-name > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dept-team-name .rename-input { height: 30px; min-width: 0; }
+.dept-team-people { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.dept-team-acts { display: flex; justify-content: flex-end; gap: 2px; }
+.dept-team.loose .dept-team-name { color: var(--text-2); font-weight: 400; }
+.dept-team.loose i { font-style: normal; }
+.dept-team-empty { padding: 12px 6px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.dept-add { display: flex; gap: 8px; }
+.dept-add .input { flex: 1; min-width: 0; height: 34px; padding: 0 12px; }
+.dept-empty { display: flex; align-items: center; gap: 14px; }
+@media (max-width: 640px) {
+  .dept-grid { grid-template-columns: 1fr; }
+  .dept-new { flex: 1 1 100%; }
+  .dept-card { padding: 16px; }
+  .dept-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dept-stats > div:nth-child(3) { border-left: 0; }
+  .dept-stats > div:nth-child(n+3) { border-top: 1px solid var(--border); }
+  .dept-teams { --dt-cols: minmax(0, 1fr) 70px 40px 66px; }
+  .dept-team-people .av-stack { display: none; }
+}
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
