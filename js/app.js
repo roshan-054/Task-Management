@@ -966,7 +966,8 @@ function renderTaskView() {
   STATUSES.forEach((s) => { counts[s.id] = pool.filter((t) => t.status === s.id).length; });
   const sorter = (a, b) => {
     if (f.sort === 'priority') return prioRank[a.priority] - prioRank[b.priority] || (a.due_date || '9').localeCompare(b.due_date || '9');
-    if (f.sort === 'recent') return b.created_at.localeCompare(a.created_at);
+    if (f.sort === 'recent') return (b.created_at || '').localeCompare(a.created_at || '');
+    if (f.sort === 'oldest') return (a.created_at || '').localeCompare(b.created_at || '');
     return (a.due_date || '9999').localeCompare(b.due_date || '9999') || prioRank[a.priority] - prioRank[b.priority];
   };
   pool = [...pool].sort(sorter);
@@ -977,7 +978,7 @@ function renderTaskView() {
     f.priority !== 'all' ? prioOf(f.priority).label + ' priority' : '',
     f.platform === 'none' ? 'No platform' : f.platform !== 'all' ? 'Platform: ' + (platformOf(f.platform)?.name || '') : '',
     q ? `Search: "${f.q.trim()}"` : '',
-    { due: 'Sorted by due date', priority: 'Sorted by priority', recent: 'Newest first' }[f.sort] || ''].filter(Boolean) };
+    { due: 'Sorted by due date', priority: 'Sorted by priority', recent: 'Sorted by created date (newest first)', oldest: 'Sorted by created date (oldest first)' }[f.sort] || ''].filter(Boolean) };
 
   const segs = [['active', 'Active'], ...STATUSES.map((s) => [s.id, s.label]), ['all', 'All']];
   const board = `<div class="board">${STATUSES.map((s) => {
@@ -1032,7 +1033,8 @@ function renderTaskView() {
       <select class="select" id="f-sort" aria-label="Sort">
         <option value="due" ${f.sort === 'due' ? 'selected' : ''}>Sort by due date</option>
         <option value="priority" ${f.sort === 'priority' ? 'selected' : ''}>Sort by priority</option>
-        <option value="recent" ${f.sort === 'recent' ? 'selected' : ''}>Newest first</option>
+        <option value="recent" ${f.sort === 'recent' ? 'selected' : ''}>Created: newest first</option>
+        <option value="oldest" ${f.sort === 'oldest' ? 'selected' : ''}>Created: oldest first</option>
       </select>
       ${mode === 'board' ? `<span class="small muted hint">Drag a card to another column to change its status.</span>` : ''}
     </div>
