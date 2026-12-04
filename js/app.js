@@ -1057,12 +1057,12 @@ function renderTaskView() {
     el.addEventListener('click', (e) => { if (!e.target.closest('select, a, button')) openTask(byId(state.tasks, el.dataset.id)); });
     el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target === el) openTask(byId(state.tasks, el.dataset.id)); });
     if (el.draggable) {
-      el.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', el.dataset.id); e.dataTransfer.effectAllowed = 'move'; el.classList.add('dragging'); document.body.classList.add('is-dragging'); });
+      el.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', el.dataset.id); e.dataTransfer.effectAllowed = 'move'; setCardDragImage(e, el); el.classList.add('dragging'); document.body.classList.add('is-dragging'); });
       el.addEventListener('dragend', () => { el.classList.remove('dragging'); document.body.classList.remove('is-dragging'); });
     }
   });
   $$('.column').forEach((col) => {
-    col.addEventListener('dragover', (e) => { e.preventDefault(); col.classList.add('over'); });
+    col.addEventListener('dragover', (e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; col.classList.add('over'); });
     col.addEventListener('dragleave', (e) => { if (!col.contains(e.relatedTarget)) col.classList.remove('over'); });
     col.addEventListener('drop', (e) => {
       e.preventDefault(); col.classList.remove('over');
@@ -3724,3 +3724,17 @@ async function signOut() {
   });
   await boot();
 })();
+
+// A plain, card-sized drag picture. The browser's default one includes the card's
+// hover lift, shadow and hidden tooltips, which made the cursor vanish on some PCs.
+function setCardDragImage(e, el) {
+  try {
+    const r = el.getBoundingClientRect();
+    const ghost = el.cloneNode(true);
+    ghost.classList.add('drag-ghost');
+    ghost.style.width = r.width + 'px';
+    document.body.appendChild(ghost);
+    e.dataTransfer.setDragImage(ghost, Math.round(e.clientX - r.left), Math.round(e.clientY - r.top));
+    setTimeout(() => ghost.remove(), 0);
+  } catch {}
+}
