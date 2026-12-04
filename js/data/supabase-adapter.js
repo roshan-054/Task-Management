@@ -221,6 +221,16 @@ export class SupabaseAdapter {
   }
   async updateTodoList(id, patch) { return unwrap(await this.sb.from('todo_lists').update(patch).eq('id', id).select().single()); }
   async deleteTodoList(id) { unwrap(await this.sb.from('todo_lists').delete().eq('id', id)); }
+  // The built-in first list has no row, so its custom name lives on the user's own account (no SQL needed).
+  async getDefaultListName() {
+    const { data } = await this.sb.auth.getSession();
+    return data.session?.user?.user_metadata?.todo_default_list_name || '';
+  }
+  async setDefaultListName(name) {
+    name = (name || '').trim().slice(0, 80);
+    unwrap(await this.sb.auth.updateUser({ data: { todo_default_list_name: name || null } }));
+    return name;
+  }
   async listNotes() { return this.personal(this.sb.from('notes').select('*').order('updated_at', { ascending: false })); }
   async addNote(n = {}) { return this.personal(this.sb.from('notes').insert({ title: n.title || '', body: n.body || '' }).select().single()); }
   async updateNote(id, patch) { return this.personal(this.sb.from('notes').update(patch).eq('id', id).select().single()); }
