@@ -624,6 +624,12 @@ export class LocalAdapter {
     const l = db.todo_lists.find((x) => x.id === id && x.user_id === me.id); if (!l) throw new Error('Not found');
     Object.assign(l, patch, { user_id: me.id }); this.save(db); return clone(l);
   }
+  async getDefaultListName() { const me = this.me(this.db); return (this.db.todo_default_names || {})[me.id] || ''; }
+  async setDefaultListName(name) {
+    const db = this.db; const me = this.me(db); name = (name || '').trim().slice(0, 80);
+    db.todo_default_names ||= {}; if (name) db.todo_default_names[me.id] = name; else delete db.todo_default_names[me.id];
+    this.save(db); return name;
+  }
   async deleteTodoList(id) {
     const db = this.db; const me = this.me(db);
     db.todo_lists = db.todo_lists.filter((x) => !(x.id === id && x.user_id === me.id));

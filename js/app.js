@@ -2520,7 +2520,9 @@ const todoListOf = (t) => (t.list_id && state.todoLists?.some((l) => l.id === t.
 const openDone = new Set();   // lists whose Completed section is open
 async function renderTodos() {
   try {
-    const [todos, lists] = await Promise.all([store.listTodos(), store.listTodoLists ? store.listTodoLists().catch(() => null) : null]);
+    const [todos, lists, defName] = await Promise.all([store.listTodos(), store.listTodoLists ? store.listTodoLists().catch(() => null) : null,
+      store.getDefaultListName ? store.getDefaultListName().catch(() => '') : '']);
+    DEFAULT_LIST.name = defName || 'My Tasks';
     state.todos = todos; state.todoLists = lists; state.personalError = '';
   } catch (e) { state.personalError = e.message; }
   // Tasks completed elsewhere tick their linked to-dos.
@@ -2562,6 +2564,7 @@ function drawTodos() {
         ${!t.done && hasPending ? (t.pending
           ? `<button class="icon-btn" data-unpend aria-label="Move back to the list" title="Move back to the list">${icon.undo(15)}</button>`
           : `<button class="icon-btn" data-pend aria-label="Move to Pending" title="Move to Pending (add a reason)">${icon.clock(15)}</button>`) : ''}
+        <button class="icon-btn tl-edit" data-edit-btn aria-label="Edit" title="Edit">${icon.pencil(15)}</button>
         <button class="icon-btn tl-del" data-del aria-label="Delete" title="Delete">${icon.trash(15)}</button>
       </div>
     </li>`;
@@ -2574,7 +2577,7 @@ function drawTodos() {
     return `<section class="tl-card" data-list="${esc(l.id)}" style="--tl-w:${tlWidth(l.id)}px">
       <div class="tl-resize" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Resize ${esc(l.name)}" title="Drag to resize · double-click to reset"></div>
       <header class="tl-head">
-        <h3 class="tl-name" ${l.id ? 'data-rename tabindex="0" title="Click to rename"' : ''}>${esc(l.name)}</h3>
+        <h3 class="tl-name" data-rename tabindex="0" title="Click to rename">${esc(l.name)}</h3>
         <span class="tl-count">${open.length || ''}</span>
         <button class="icon-btn" data-list-menu aria-label="List options" title="List options">${icon.dots(18)}</button>
       </header>
@@ -2633,7 +2636,11 @@ function bindTodos(hasPending) {
     const rename = async () => {
       const v = await promptDialog({ title: 'Rename list', value: l.name, confirm: 'Save' });
       if (!v?.trim() || v.trim() === l.name) return;
-      try { Object.assign(l, await store.updateTodoList(l.id, { name: v.trim() })); refresh(); } catch (ex) { fail(ex); }
+      try {
+        if (l.id) Object.assign(l, await store.updateTodoList(l.id, { name: v.trim() }));
+        else DEFAULT_LIST.name = (await store.setDefaultListName(v.trim())) || 'My Tasks';
+        refresh();
+      } catch (ex) { fail(ex); }
     };
     nm?.addEventListener('click', rename); nm?.addEventListener('keydown', (e) => { if (e.key === 'Enter') rename(); });
     // list menu
@@ -2641,7 +2648,7 @@ function bindTodos(hasPending) {
       const done = state.todos.filter((t) => todoListOf(t) === listId && t.done);
       const cur = tlWidth(listId);
       openMenu(e.currentTarget, [
-        ...(listId ? [{ label: 'Rename list', ic: icon.pencil, onClick: rename }] : []),
+        { label: 'Rename list', ic: icon.pencil, onClick: rename },
         { group: 'Width' },
         ...TL_WIDTHS.map((w) => ({ label: w.label, ic: null, active: cur === w.px, onClick: () => { setTlWidth(listId, w.px); cardEl.style.setProperty('--tl-w', w.px + 'px'); } })),
         { group: '' },
@@ -2729,6 +2736,7 @@ function bindTodos(hasPending) {
       ed.addEventListener('blur', () => finish(true));
     };
     title.addEventListener('click', startEdit);
+    $('[data-edit-btn]', li).addEventListener('click', startEdit);
     title.addEventListener('keydown', (e) => { if (e.key === 'Enter') startEdit(); });
   });
 
