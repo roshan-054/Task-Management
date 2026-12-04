@@ -262,13 +262,13 @@ const namesLine = (list) => list.map((p) => p.id === state.me.id ? 'You' : p.ful
 // =====================================================================
 //  Toasts & dialogs
 // =====================================================================
-function toast(title, body = '', tone = 'blue', ic = icon.info, { action = '', onAction = null } = {}) {
+function toast(title, body = '', tone = 'blue', ic = icon.info, { action = '', onAction = null, ms = 0 } = {}) {
   const el = document.createElement('div');
   el.className = 'toast';
   el.innerHTML = `<div class="ic tone-${tone}">${ic(18)}</div><div style="flex:1"><b>${esc(title)}</b>${body ? `<span class="muted small">${esc(body)}</span>` : ''}</div>${action ? `<button class="btn sm toast-act">${esc(action)}</button>` : ''}`;
   $('#toasts').appendChild(el);
   el.querySelector('.toast-act')?.addEventListener('click', () => { el.remove(); onAction?.(); });
-  setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 300); }, action ? 6500 : 4200);
+  setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 300); }, ms || (action ? 6500 : 4200));
 }
 const fail = (e) => {
   const m = e?.message || String(e);
@@ -1699,7 +1699,7 @@ function openTaskEditor(t = null, prefill = {}) {
         closeSheet();
         if (!draftHasContent(kept)) return;
         writeTaskDraft(null);
-        toast('Draft discarded', '', 'blue', icon.info, { action: 'Undo', onAction: () => { writeTaskDraft(kept); openTaskEditor(); } });
+        toast('Draft discarded', '', 'blue', icon.info, { ms: 3000, action: 'Undo', onAction: () => { writeTaskDraft(kept); openTaskEditor(); } });
       });
       // Clicking outside (or Esc / X) with a title filled in creates the task right away, so it shows up as a card.
       ov._onDismiss = () => autoCreate();
@@ -1752,7 +1752,7 @@ function openTaskEditor(t = null, prefill = {}) {
         // Not enough to make a task yet (no title, or a meeting with nobody in it): keep it as a draft instead.
         const d = snapshotDraft();
         writeTaskDraft(draftHasContent(d) ? d : null);
-        if (draftHasContent(d)) toast('Kept as a draft', error.replace(/\.$/, '') + ' to create it. Open New task to continue.', 'blue', icon.clock);
+        if (draftHasContent(d)) toast('Kept as a draft', error.replace(/\.$/, '') + ' to create it. Open New task to continue.', 'blue', icon.clock, { ms: 3000 });
         return;
       }
       creating = true; draftOn = false;
@@ -1764,7 +1764,7 @@ function openTaskEditor(t = null, prefill = {}) {
         await rem.save(n);
         route();
         toast(isMeeting(n) ? 'Meeting saved' : 'Task saved', n.assigned_to === state.me.id ? 'Created when you closed the form.' : `Created for ${person(n.assigned_to).full_name} when you closed the form.`, 'green', icon.check, {
-          action: 'Undo', onAction: async () => {
+          ms: 3500, action: 'Undo', onAction: async () => {
             try { await store.deleteTask(n.id); state.tasks = state.tasks.filter((x) => x.id !== n.id); if (kept) writeTaskDraft(kept); route(); openTaskEditor(); } catch (ex) { fail(ex); }
           },
         });
