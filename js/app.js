@@ -938,6 +938,7 @@ function getViewMode() {
 function setViewMode(v) { try { localStorage.setItem('taskflow-view', v); } catch {} }
 const canChangeStatus = (t) => t.assigned_to === state.me.id || canEditTask(t);
 
+const DONE_STEP = 5; // completed cards shown on the board before "Show more"
 function renderTaskView() {
   const h = location.hash || '#/tasks';
   const titles = {
@@ -981,10 +982,23 @@ function renderTaskView() {
 
   const segs = [['active', 'Active'], ...STATUSES.map((s) => [s.id, s.label]), ['all', 'All']];
   const board = `<div class="board">${STATUSES.map((s) => {
-    const col = pool.filter((t) => t.status === s.id);
+    let col = pool.filter((t) => t.status === s.id);
+    const total = col.length;
+    // Completed grows without end: show the most recently finished first, a few at a time.
+    let more = '';
+    if (s.id === 'completed') {
+      col = [...col].sort((a, b) => (b.completed_at || '').localeCompare(a.completed_at || ''));
+      const limit = Math.max(DONE_STEP, state.doneLimit || DONE_STEP);
+      const hidden = total - limit;
+      const canLess = limit > DONE_STEP && total > DONE_STEP;
+      if (hidden > 0 || canLess) more = `<div class="col-more">
+        ${hidden > 0 ? `<button type="button" class="col-more-btn" data-done-more>Show ${Math.min(hidden, DONE_STEP * 2)} more <span>· ${hidden} hidden</span></button>` : ''}
+        ${canLess ? `<button type="button" class="col-more-btn quiet" data-done-less>Show less</button>` : ''}</div>`;
+      col = col.slice(0, limit);
+    }
     return `<div class="column" data-col="${s.id}">
-      <div class="col-head tone-${s.tone}">${statusIcon[s.id](16)}<span>${s.label}</span><b>${col.length}</b></div>
-      <div class="col-body">${col.map((t, i) => taskCard(t, i)).join('') || `<div class="col-empty">Drop tasks here</div>`}</div>
+      <div class="col-head tone-${s.tone}">${statusIcon[s.id](16)}<span>${s.label}</span><b>${total}</b></div>
+      <div class="col-body">${col.map((t, i) => taskCard(t, i)).join('') || `<div class="col-empty">Drop tasks here</div>`}</div>${more}
     </div>`;
   }).join('')}</div>`;
   const cards = list.length ? `<div class="card-grid">${list.map((t, i) => taskCard(t, i)).join('')}</div>` : emptyState(h);
@@ -1040,6 +1054,11 @@ function renderTaskView() {
   </section>`;
 
   $$('[data-mode]').forEach((b) => b.addEventListener('click', () => { setViewMode(b.dataset.mode); renderTaskView(); }));
+  $$('[data-done-more]').forEach((b) => b.addEventListener('click', () => { state.doneLimit = Math.max(DONE_STEP, state.doneLimit || DONE_STEP) + DONE_STEP * 2; renderTaskView(); }));
+  $$('[data-done-less]').forEach((b) => b.addEventListener('click', () => {
+    state.doneLimit = DONE_STEP; renderTaskView();
+    $('.column[data-col="completed"]')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }));
   $('[data-new-task]')?.addEventListener('click', () => openTaskEditor());
   $('#t-export').addEventListener('click', (e) => openExportMenu(e.currentTarget, state.exportList));
   $('#t-import')?.addEventListener('click', () => openImport());
