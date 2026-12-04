@@ -851,9 +851,9 @@ body { font-size: 14px; letter-spacing: 0; line-height: 1.43; }
 /* ---- main column ---- */
 .main { padding-top: var(--top); }
 .content { padding: 24px 32px 40px; max-width: 1200px; }
-.page-head { margin-bottom: 16px; align-items: center; }
+.page-head { margin-bottom: 20px; align-items: center; row-gap: 14px; }
 .page-head h1 { font-size: 20px; font-weight: 700; letter-spacing: -0.01em; line-height: 1.3; }
-.page-head p { font-size: 13.5px; margin-top: 2px; }
+.page-head p { font-size: 13.5px; margin-top: 6px; line-height: 1.5; }
 .alert-strip { top: calc(var(--top) + 8px); }
 
 /* ---- cards ---- */
@@ -1392,9 +1392,10 @@ select.xsel-native { display: none !important; }
 .tcard-when { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-3); margin-top: -2px; }
 .tcard-when.is-done { color: var(--green); font-weight: 600; }
 .tcard-when svg { flex-shrink: 0; }
-.title-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.title-row { display: flex; align-items: center; gap: 8px 20px; flex-wrap: wrap; }
 .title-row h1 { margin: 0; }
-.new-task-inline { padding: 7px 14px; font-size: 13.5px; }
+.new-task-inline { height: 32px; padding: 0 14px 0 11px; gap: 6px; font-size: 13px; border-radius: 8px; }
+.title-row + p { margin-top: 8px; }
 body.has-inline-new #new-task { display: none; }
 @media (max-width: 640px) {
   .title-row { justify-content: space-between; width: 100%; }
