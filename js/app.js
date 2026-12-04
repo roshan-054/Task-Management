@@ -1490,15 +1490,30 @@ function taskSummary(t) {
     <div class="ts-meta">${t.imported ? 'Imported from a sheet · ' : ''}Created ${esc(fmtDateTime(t.created_at))}${t.completed_at && t.status === 'completed' ? ` · Completed ${esc(fmtDateTime(t.completed_at))}` : ''}</div>
   </section>`;
 }
+// Unsaved new-task input is kept as a draft in this browser, so a stray click
+// outside the form (or Esc, or a refresh) never loses what was typed.
+const draftKey = () => 'taskflow-task-draft-' + (state.me?.id || 'anon');
+function readTaskDraft() {
+  try { const d = JSON.parse(localStorage.getItem(draftKey()) || 'null'); return d && typeof d === 'object' ? d : null; } catch { return null; }
+}
+function writeTaskDraft(d) { try { if (d) localStorage.setItem(draftKey(), JSON.stringify(d)); else localStorage.removeItem(draftKey()); } catch {} }
+const draftHasContent = (d) => !!(d && ((d.title || '').trim() || (d.description || '').trim() || (d.links || []).some((l) => (l.url || l.label || '').trim()) || (d.attendees || []).length));
+
 function openTaskEditor(t = null, prefill = {}) {
   const editing = !!t;
-  const data = t || { title: '', description: '', priority: 'medium', status: 'not_started', due_date: '', links: [], platform_id: null, assigned_to: isManager() ? '' : state.me.id, task_type: 'task', attendees: [], ...prefill };
+  const draft = editing ? null : readTaskDraft();
+  const restored = draftHasContent(draft);
+  const blank = { title: '', description: '', priority: 'medium', status: 'not_started', due_date: '', links: [], platform_id: null, assigned_to: isManager() ? '' : state.me.id, task_type: 'task', attendees: [] };
+  if (restored && draft.task_type === 'meeting' && !canCreateMeeting()) draft.task_type = 'task';
+  if (restored && !isManager()) draft.assigned_to = state.me.id;
+  const data = t || { ...blank, ...(restored ? draft : {}), ...prefill };
   let kind = isMeeting(data) ? 'meeting' : 'task';
   const showType = isMeeting(data) || canCreateMeeting();
   const attendees = new Set(data.attendees || []);
   openSheet(`${sheetHead(editing ? (kind === 'meeting' ? 'Edit meeting' : 'Edit task') : (kind === 'meeting' ? 'New meeting' : 'New task'))}
     <form id="task-form" novalidate><div class="sheet-body">
       ${editing ? taskSummary(t) : ''}
+      ${restored ? `<div class="draft-note" id="draft-note">${icon.clock(15)}<span>Picked up where you left off${draft.saved_at ? ` · saved ${esc(fmtDateTime(draft.saved_at))}` : ''}</span><button type="button" class="draft-discard" id="draft-discard">Start fresh</button></div>` : ''}
       ${showType ? `<div class="field"><label id="t-kind-l">Type</label>
         <div class="segmented kind-seg" role="radiogroup" aria-labelledby="t-kind-l">
           <button type="button" role="radio" data-kind="task" class="${kind === 'task' ? 'active' : ''}" aria-checked="${kind === 'task'}">${icon.check(15)} Task</button>
@@ -1538,13 +1553,43 @@ function openTaskEditor(t = null, prefill = {}) {
     </div>
     <div class="sheet-foot">
       ${editing ? `<button type="button" class="btn danger left" id="t-delete">${icon.trash(16)} Delete</button>` : ''}
-      <button type="button" class="btn" data-close>Cancel</button>
+      ${editing ? '' : `<span class="draft-status left" id="draft-status" aria-live="polite">${restored ? 'Draft saved' : ''}</span>`}
+      <button type="button" class="btn" data-close ${editing ? '' : 'data-cancel-draft'}>Cancel</button>
       <button type="submit" class="btn primary" id="t-submit">${editing ? 'Save changes' : kind === 'meeting' ? 'Create meeting' : 'Create task'}</button>
     </div></form>`, (ov) => {
     if (editing) { loadHistory(t, ov); renderRemarks(t, ov); bindTodoButton(t, ov); }
     // Platform picker follows the assignee's department; hidden when that department has none.
     let chosenPlat = data.platform_id || '';
     let rem = null;
+    // Draft auto-save (new tasks only). Switched on once the form is fully built.
+    let draftOn = false;
+    let draftTimer = 0;
+    const saveDraft = () => {
+      if (editing || !draftOn) return;
+      clearTimeout(draftTimer);
+      draftTimer = setTimeout(() => {
+        if (!draftOn) return;
+        const d = {
+          task_type: kind,
+          title: $('#t-title', ov).value,
+          description: $('#t-desc', ov).value,
+          status: $('#t-status', ov).value,
+          assigned_to: $('#t-assignee', ov).value,
+          priority: $('#t-prio', ov).value,
+          due_date: $('#t-due', ov).value,
+          due_time: $('#t-time', ov).value,
+          repeat: $('#t-repeat', ov).value,
+          platform_id: chosenPlat || null,
+          attendees: [...attendees],
+          links: $$('.link-row', ov).map((r) => ({ label: $('[data-l=label]', r).value, url: $('[data-l=url]', r).value })),
+          saved_at: new Date().toISOString(),
+        };
+        const has = draftHasContent(d);
+        writeTaskDraft(has ? d : null);
+        const st = $('#draft-status', ov);
+        if (st) st.textContent = has ? 'Draft saved' : '';
+      }, 250);
+    };
     const assigneeId = () => kind === 'meeting' ? (editing ? t.created_by : state.me.id) : ((isManager() ? $('#t-assignee', ov).value : state.me.id) || null);
     const renderPlat = () => {
       const box = $('#plat-field', ov);
@@ -1566,6 +1611,7 @@ function openTaskEditor(t = null, prefill = {}) {
       box.innerHTML = [...attendees].map(person).map((pp) => `<span class="tag-chip">${avatar(pp, 'sm')}${esc(pp.full_name)}<button type="button" data-unpeople="${esc(pp.id)}" aria-label="Remove ${esc(pp.full_name)}">${icon.x(12)}</button></span>`).join('');
       $$('[data-unpeople]', box).forEach((b) => b.addEventListener('click', () => { attendees.delete(b.dataset.unpeople); drawPeople(); }));
       $('#t-add-people', ov).innerHTML = `${icon.plus(14)} ${attendees.size ? 'Add more people' : 'Add people'}`;
+      saveDraft();
     };
     $('#t-add-people', ov).addEventListener('click', (e) => {
       const owner = assigneeId();
@@ -1614,9 +1660,27 @@ function openTaskEditor(t = null, prefill = {}) {
       rem.redraw();
     })));
     const linksEl = $('#links', ov);
-    const bindRm = () => $$('[data-rm]', linksEl).forEach((b) => { b.onclick = () => b.closest('.link-row').remove(); });
+    const bindRm = () => $$('[data-rm]', linksEl).forEach((b) => { b.onclick = () => { b.closest('.link-row').remove(); saveDraft(); }; });
     bindRm();
     $('#add-link', ov).addEventListener('click', () => { linksEl.insertAdjacentHTML('beforeend', linkRow()); bindRm(); $$('[data-l="label"]', linksEl).pop().focus(); });
+    if (!editing) {
+      ['input', 'change'].forEach((ev) => $('#task-form', ov).addEventListener(ev, saveDraft));
+      $$('[data-kind], .st-opt', ov).forEach((b) => b.addEventListener('click', saveDraft));
+      // Closing by outside click, Esc or the X keeps the draft. Cancel throws it away, with an Undo.
+      $('[data-cancel-draft]', ov)?.addEventListener('click', () => {
+        clearTimeout(draftTimer); draftOn = false;
+        const kept = readTaskDraft();
+        if (!draftHasContent(kept)) return;
+        writeTaskDraft(null);
+        toast('Draft discarded', '', 'blue', icon.info, { action: 'Undo', onAction: () => { writeTaskDraft(kept); openTaskEditor(); } });
+      });
+      $('#draft-discard', ov)?.addEventListener('click', () => {
+        clearTimeout(draftTimer); draftOn = false;
+        writeTaskDraft(null);
+        openTaskEditor(null, prefill);
+      });
+      draftOn = true;
+    }
     $('#t-delete', ov)?.addEventListener('click', async (e) => {
       if (!await confirmDialog({ title: 'Delete this task?', body: `"${t.title}" and its remarks and history will be removed for everyone.` })) return;
       try { await store.deleteTask(t.id); state.tasks = state.tasks.filter((x) => x.id !== t.id); closeSheet(); route(); toast('Task deleted'); } catch (ex) { fail(ex); }
@@ -1657,6 +1721,7 @@ function openTaskEditor(t = null, prefill = {}) {
           toast(kind === 'meeting' ? 'Meeting updated' : 'Task updated', '', 'blue', icon.check);
         } else {
           const n = await store.createTask(payload);
+          clearTimeout(draftTimer); draftOn = false; writeTaskDraft(null);
           if (!byId(state.tasks, n.id)) state.tasks.unshift(n);
           await rem.save(n);
           const a = person(n.assigned_to);

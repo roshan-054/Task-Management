@@ -1695,3 +1695,11 @@ body.is-dragging .tcard:hover::before { width: 4px; }
 
 /* Cards and other draggable rows keep the normal system cursor (the grab hand was hard to see on white). */
 .tcard[draggable="true"], .tl-row[draggable="true"], .cal-chip[draggable="true"] { cursor: default; }
+
+/* New-task draft auto-save: quiet note + footer status */
+.draft-note { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 10px; background: var(--surface-2); color: var(--text-2, inherit); font-size: 13px; }
+.draft-note svg { flex: none; opacity: .7; }
+.draft-note span { flex: 1; min-width: 0; }
+.draft-discard { border: 0; background: none; color: var(--accent); font: inherit; font-weight: 500; cursor: pointer; padding: 2px 4px; border-radius: 6px; }
+.draft-discard:hover { background: var(--accent-soft); }
+.draft-status { align-self: center; font-size: 12px; color: var(--text-3); }
