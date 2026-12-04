@@ -1683,7 +1683,5 @@ textarea.textarea { resize: none; overflow-y: hidden; transition: none; }
 body.is-dragging .tcard:hover { transform: none; background: var(--surface); box-shadow: var(--card-shadow); }
 body.is-dragging .tcard:hover::before { width: 4px; }
 
-/* Dark grab cursor with a white halo: the system "grab" hand is white and disappears on white cards. */
-:root { --cursor-grab: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='-1 3 26 22' fill='none' stroke-linecap='round' stroke-linejoin='round'%3E%3Cg stroke='%23fff' stroke-width='5'%3E%3Cpath d='M18 11.5V9a2 2 0 0 0-4 0v1.4'/%3E%3Cpath d='M14 10V8a2 2 0 0 0-4 0v2'/%3E%3Cpath d='M10 9.9V9a2 2 0 0 0-4 0v5'/%3E%3Cpath d='M6 14a2 2 0 0 0-4 0'/%3E%3Cpath d='M18 11a2 2 0 1 1 4 0v3a8 8 0 0 1-8 8h-4a8 8 0 0 1-8-8 2 2 0 1 1 4 0'/%3E%3C/g%3E%3Cg stroke='%231a1a1a' stroke-width='2' fill='none'%3E%3Cpath d='M18 11.5V9a2 2 0 0 0-4 0v1.4'/%3E%3Cpath d='M14 10V8a2 2 0 0 0-4 0v2'/%3E%3Cpath d='M10 9.9V9a2 2 0 0 0-4 0v5'/%3E%3Cpath d='M6 14a2 2 0 0 0-4 0'/%3E%3Cpath d='M18 11a2 2 0 1 1 4 0v3a8 8 0 0 1-8 8h-4a8 8 0 0 1-8-8 2 2 0 1 1 4 0'/%3E%3C/g%3E%3C/svg%3E") 14 14, grab; }
-.tcard[draggable="true"], .tl-row[draggable="true"], .cal-chip[draggable="true"], .grip, .tdc .grip, .trow .grip { cursor: var(--cursor-grab); }
-body.is-dragging, body.is-dragging * { cursor: var(--cursor-grab) !important; }
+/* Cards and other draggable rows keep the normal system cursor (the grab hand was hard to see on white). */
+.tcard[draggable="true"], .tl-row[draggable="true"], .cal-chip[draggable="true"] { cursor: default; }
