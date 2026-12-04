@@ -291,7 +291,10 @@ function openSheet(html, onMount) {
 function closeSheet(instant = false) {
   const ov = $('.overlay');
   if (!ov) return;
+  // A sheet can ask to act when it is dismissed (outside click, Esc, X), e.g. the new-task form saves itself.
+  const onDismiss = ov._onDismiss; ov._onDismiss = null;
   if (instant) return ov.remove();
+  onDismiss?.();
   ov.classList.add('closing');
   setTimeout(() => ov.remove(), 200);
 }
@@ -1574,7 +1577,7 @@ function openTaskEditor(t = null, prefill = {}) {
     <div class="sheet-foot">
       ${editing ? `<button type="button" class="btn danger left" id="t-delete">${icon.trash(16)} Delete</button>` : ''}
       ${editing ? '' : `<span class="draft-status left" id="draft-status" aria-live="polite">${restored ? 'Draft saved' : ''}</span>`}
-      <button type="button" class="btn" data-close ${editing ? '' : 'data-cancel-draft'}>Cancel</button>
+      <button type="button" class="btn" ${editing ? 'data-close' : 'data-cancel-draft'}>Cancel</button>
       <button type="submit" class="btn primary" id="t-submit">${editing ? 'Save changes' : kind === 'meeting' ? 'Create meeting' : 'Create task'}</button>
     </div></form>`, (ov) => {
     if (editing) { loadHistory(t, ov); renderRemarks(t, ov); bindTodoButton(t, ov); }
@@ -1589,7 +1592,15 @@ function openTaskEditor(t = null, prefill = {}) {
       clearTimeout(draftTimer);
       draftTimer = setTimeout(() => {
         if (!draftOn) return;
-        const d = {
+        const d = snapshotDraft();
+        const has = draftHasContent(d);
+        writeTaskDraft(has ? d : null);
+        const st = $('#draft-status', ov);
+        if (st) st.textContent = has ? 'Draft saved' : '';
+      }, 250);
+    };
+    function snapshotDraft() {
+        return {
           task_type: kind,
           title: $('#t-title', ov).value,
           description: $('#t-desc', ov).value,
@@ -1604,12 +1615,7 @@ function openTaskEditor(t = null, prefill = {}) {
           links: $$('.link-row', ov).map((r) => ({ label: $('[data-l=label]', r).value, url: $('[data-l=url]', r).value })),
           saved_at: new Date().toISOString(),
         };
-        const has = draftHasContent(d);
-        writeTaskDraft(has ? d : null);
-        const st = $('#draft-status', ov);
-        if (st) st.textContent = has ? 'Draft saved' : '';
-      }, 250);
-    };
+    }
     const assigneeId = () => kind === 'meeting' ? (editing ? t.created_by : state.me.id) : ((isManager() ? $('#t-assignee', ov).value : state.me.id) || null);
     const renderPlat = () => {
       const box = $('#plat-field', ov);
@@ -1688,12 +1694,15 @@ function openTaskEditor(t = null, prefill = {}) {
       $$('[data-kind], .st-opt', ov).forEach((b) => b.addEventListener('click', saveDraft));
       // Closing by outside click, Esc or the X keeps the draft. Cancel throws it away, with an Undo.
       $('[data-cancel-draft]', ov)?.addEventListener('click', () => {
-        clearTimeout(draftTimer); draftOn = false;
+        clearTimeout(draftTimer); draftOn = false; ov._onDismiss = null;
         const kept = readTaskDraft();
+        closeSheet();
         if (!draftHasContent(kept)) return;
         writeTaskDraft(null);
         toast('Draft discarded', '', 'blue', icon.info, { action: 'Undo', onAction: () => { writeTaskDraft(kept); openTaskEditor(); } });
       });
+      // Clicking outside (or Esc / X) with a title filled in creates the task right away, so it shows up as a card.
+      ov._onDismiss = () => autoCreate();
       $('#draft-discard', ov)?.addEventListener('click', () => {
         clearTimeout(draftTimer); draftOn = false;
         writeTaskDraft(null);
@@ -1705,11 +1714,11 @@ function openTaskEditor(t = null, prefill = {}) {
       if (!await confirmDialog({ title: 'Delete this task?', body: `"${t.title}" and its remarks and history will be removed for everyone.` })) return;
       try { await store.deleteTask(t.id); state.tasks = state.tasks.filter((x) => x.id !== t.id); closeSheet(); route(); toast('Task deleted'); } catch (ex) { fail(ex); }
     });
-    $('#task-form', ov).addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const err = $('#t-error', ov);
-      const links = $$('.link-row', linksEl).map((r) => ({ label: $('[data-l=label]', r).value.trim(), url: normalizeUrl($('[data-l=url]', r).value) })).filter((l) => l.url);
+    // Reads the form into a task payload. auto = saving on close: fill in safe defaults instead of stopping.
+    const buildPayload = (auto = false) => {
+      let links = $$('.link-row', linksEl).map((r) => ({ label: $('[data-l=label]', r).value.trim(), url: normalizeUrl($('[data-l=url]', r).value) })).filter((l) => l.url);
       const bad = links.find((l) => !safeUrl(l.url));
+      if (auto) links = links.filter((l) => safeUrl(l.url));
       const payload = {
         title: $('#t-title', ov).value.trim(),
         description: $('#t-desc', ov).value.trim(),
@@ -1727,11 +1736,47 @@ function openTaskEditor(t = null, prefill = {}) {
       if (repeatReady() || rp) payload.repeat = rp;
       if (rp && !payload.due_date) payload.due_date = localToday();
       if (kind === 'meeting' || (meetingsReady() && 'task_type' in data)) { payload.task_type = kind; payload.attendees = kind === 'meeting' ? [...attendees] : []; }
-      if (!payload.title) { err.textContent = kind === 'meeting' ? 'Give the meeting a title.' : 'Give the task a title.'; return; }
-      if (kind === 'meeting' && !attendees.size) { err.textContent = 'Add at least one person to the meeting.'; $('#t-add-people', ov).focus(); return; }
-      if (!payload.assigned_to) { err.textContent = 'Choose who this task is for.'; $('#t-assignee', ov).focus(); return; }
-      if (bad) { err.textContent = `"${bad.url}" is not a valid link.`; return; }
+      if (auto && !payload.assigned_to) payload.assigned_to = state.me.id;
+      if (!payload.title) return { payload, error: kind === 'meeting' ? 'Give the meeting a title.' : 'Give the task a title.', focus: '#t-title' };
+      if (kind === 'meeting' && !attendees.size) return { payload, error: 'Add at least one person to the meeting.', focus: '#t-add-people' };
+      if (!payload.assigned_to) return { payload, error: 'Choose who this task is for.', focus: '#t-assignee' };
+      if (bad && !auto) return { payload, error: `"${bad.url}" is not a valid link.` };
+      return { payload };
+    };
+    let creating = false;
+    const autoCreate = async () => {
+      if (editing || creating) return;
+      clearTimeout(draftTimer);
+      const { payload, error } = buildPayload(true);
+      if (error) {
+        // Not enough to make a task yet (no title, or a meeting with nobody in it): keep it as a draft instead.
+        const d = snapshotDraft();
+        writeTaskDraft(draftHasContent(d) ? d : null);
+        if (draftHasContent(d)) toast('Kept as a draft', error.replace(/\.$/, '') + ' to create it. Open New task to continue.', 'blue', icon.clock);
+        return;
+      }
+      creating = true; draftOn = false;
+      const kept = snapshotDraft();
+      writeTaskDraft(null);
+      try {
+        const n = await store.createTask(payload);
+        if (!byId(state.tasks, n.id)) state.tasks.unshift(n);
+        await rem.save(n);
+        route();
+        toast(isMeeting(n) ? 'Meeting saved' : 'Task saved', n.assigned_to === state.me.id ? 'Created when you closed the form.' : `Created for ${person(n.assigned_to).full_name} when you closed the form.`, 'green', icon.check, {
+          action: 'Undo', onAction: async () => {
+            try { await store.deleteTask(n.id); state.tasks = state.tasks.filter((x) => x.id !== n.id); if (kept) writeTaskDraft(kept); route(); openTaskEditor(); } catch (ex) { fail(ex); }
+          },
+        });
+      } catch (ex) { if (kept) writeTaskDraft(kept); fail(ex); }
+    };
+    $('#task-form', ov).addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const err = $('#t-error', ov);
+      const { payload, error, focus } = buildPayload();
+      if (error) { err.textContent = error; if (focus && focus !== '#t-title') $(focus, ov)?.focus(); return; }
       const btn = $('button[type=submit]', ov); btn.disabled = true;
+      creating = true; ov._onDismiss = null;
       try {
         if (editing) {
           const u = await store.updateTask(t.id, payload);
@@ -1750,7 +1795,7 @@ function openTaskEditor(t = null, prefill = {}) {
           if (n.assigned_to !== state.me.id && location.hash === '#/tasks') { location.hash = '#/assigned'; closeSheet(); return; }
         }
         closeSheet(); route();
-      } catch (ex) { err.textContent = ex.message; btn.disabled = false; }
+      } catch (ex) { err.textContent = ex.message; btn.disabled = false; creating = false; if (!editing) ov._onDismiss = () => autoCreate(); }
     });
   });
 }
