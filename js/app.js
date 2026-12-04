@@ -896,7 +896,7 @@ function renderPopover() {
 function route() {
   if (!state.me) return;
   const h = location.hash || '#/tasks';
-  $$('[data-nav]').forEach((b) => b.classList.toggle('active', h === b.dataset.nav || (h.startsWith('#/kpi/') && b.dataset.nav === '#/team-kpi') || (h.startsWith('#/settings/') && b.dataset.nav === '#/settings')));
+  $$('[data-nav]').forEach((b) => b.classList.toggle('active', h === b.dataset.nav || (h.startsWith('#/kpi/') && b.dataset.nav === '#/team-kpi') || (h.startsWith('#/settings/') && b.dataset.nav === '#/settings') || (h.startsWith('#/departments/') && b.dataset.nav === '#/people')));
   $('#tab-more')?.classList.toggle('active', !MOBILE_MAIN.includes(h));
   document.body.classList.toggle('has-inline-new', /^#\/(tasks|assigned|all|waiting|calendar)$/.test(h));
   closePopover(); closeMenu();
@@ -912,6 +912,7 @@ function route() {
   else if (h === '#/notifications') renderNotificationsPage();
   else if (h === '#/notes') renderNotes();
   else if (h === '#/people' && isManager()) renderPeople();
+  else if (h.startsWith('#/departments/') && isAdmin()) renderDepartment(decodeURIComponent(h.slice(14)));
   else if (h === '#/platforms' && isManager()) renderPlatforms();
   else if (/^#\/settings(\/[a-z-]+)?$/.test(h) && isAdmin()) renderSettings(h.slice(11));
   else location.hash = '#/tasks';
@@ -2419,63 +2420,176 @@ async function renderTeamKpi() {
 //  People & teams
 // =====================================================================
 // Departments & teams (admins): one card per department with its leads, a few
-// task numbers and a list of its teams (people · open tasks · actions).
+// task numbers and its teams (expand a team to see its people and their load).
+// Each card opens a full department page at #/departments/<id>.
 const DEPT_TONES = ['blue', 'purple', 'green', 'orange', 'teal', 'pink'];
 function deptTone(id) { let h = 0; for (const c of String(id)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return DEPT_TONES[h % DEPT_TONES.length]; }
 const deptInitials = (name) => (name.trim().split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w[0])).slice(0, 2).map((w) => w[0]).join('') || name.trim().slice(0, 2)).toUpperCase();
-function deptSection(live) {
-  const today = todayISO();
-  const tasks = state.tasks.filter((t) => !isMeeting(t));
-  const numbers = (ids) => {
-    const set = new Set(ids);
-    const mine = tasks.filter((t) => set.has(t.assigned_to));
-    const open = mine.filter((t) => t.status !== 'completed');
-    return { open: open.length, overdue: open.filter((t) => t.due_date && t.due_date < today).length, done: mine.length - open.length };
+const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+const deptOpen = new Set();   // team ids expanded on the People page (kept while the app is open)
+// Task numbers for a set of people (tasks assigned to them; meetings left out).
+function workOf(ids) {
+  const set = new Set(ids); const today = todayISO();
+  const since = new Date(Date.now() - 30 * 864e5).toISOString();
+  const mine = state.tasks.filter((t) => !isMeeting(t) && set.has(t.assigned_to));
+  const open = mine.filter((t) => t.status !== 'completed');
+  const done = mine.filter((t) => t.status === 'completed');
+  const dueDone = done.filter((t) => t.due_date && t.completed_at);
+  const onTime = dueDone.filter((t) => istDate(t.completed_at) <= t.due_date).length;
+  return {
+    tasks: mine, open, done,
+    overdue: open.filter((t) => t.due_date && t.due_date < today),
+    done30: done.filter((t) => t.completed_at && t.completed_at >= since).length,
+    rate: mine.length ? done.length / mine.length : null,
+    onTime: dueDone.length ? onTime / dueDone.length : null,
+    byStatus: Object.fromEntries(STATUSES.map((s) => [s.id, mine.filter((t) => t.status === s.id).length])),
   };
-  const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+}
+const istDate = (iso) => new Date(iso).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+function deptPeople(d, live = state.profiles.filter((p) => !p.deleted_at)) {
+  const teams = state.teams.filter((t) => t.department_id === d.id).sort((a, b) => a.name.localeCompare(b.name));
+  const people = live.filter((p) => p.department_id === d.id);
+  const leads = people.filter((p) => p.active && (p.role === 'manager' || p.role === 'admin'));
+  const loose = people.filter((p) => !p.team_id || !teams.some((t) => t.id === p.team_id));
+  return { teams, people, leads, loose };
+}
+const leadsLine = (leads) => leads.length ? `${avatarStack(leads, 3)}<span class="small"><span class="muted">Led by</span> ${esc(namesLine(leads.slice(0, 2)))}${leads.length > 2 ? ` +${leads.length - 2}` : ''}</span>` : '<span class="small muted">No manager in this department yet</span>';
+const statusBar = (w) => {
+  const total = w.tasks.length;
+  if (!total) return '<div class="dept-bar empty" title="No tasks yet"></div>';
+  return `<div class="dept-bar" role="img" aria-label="${STATUSES.map((s) => `${w.byStatus[s.id]} ${s.label.toLowerCase()}`).join(', ')}">${STATUSES.map((s) => w.byStatus[s.id] ? `<span class="s-${s.id}" style="flex:${w.byStatus[s.id]}" title="${s.label}: ${w.byStatus[s.id]}"></span>` : '').join('')}</div>`;
+};
+const statusLegend = (w) => `<div class="dept-legend">${STATUSES.map((s) => `<span><i class="s-${s.id}"></i>${s.label} <b>${w.byStatus[s.id]}</b></span>`).join('')}</div>`;
+// One person row with their open/overdue load; bar is relative to `max` open tasks.
+function memberRow(p, max) {
+  const w = workOf([p.id]);
+  const roleTone = { admin: 'purple', manager: 'blue', member: 'gray' };
+  return `<div class="dept-member" data-member="${esc(p.id)}" role="button" tabindex="0" style="${p.active ? '' : 'opacity:.55'}">
+    ${avatar(p, 'sm')}<span class="dept-member-name"><b>${esc(p.full_name)}${p.id === state.me.id ? ' (you)' : ''}</b>${p.role !== 'member' ? `<span class="pill tone-${roleTone[p.role]}">${esc(roleLabel(p.role))}</span>` : ''}</span>
+    <span class="dept-load" title="${w.open.length} open${w.overdue.length ? `, ${w.overdue.length} overdue` : ''}"><span class="dept-load-bar"><span style="width:${max ? Math.round(w.open.length / max * 100) : 0}%"></span></span><span class="num">${w.open.length}</span></span>
+    <span class="dept-od${w.overdue.length ? '' : ' zero'}">${w.overdue.length ? `${w.overdue.length} overdue` : ''}</span>
+  </div>`;
+}
+function deptSection(live) {
   const cards = state.departments.map((d) => {
-    const teams = state.teams.filter((t) => t.department_id === d.id).sort((a, b) => a.name.localeCompare(b.name));
-    const people = live.filter((p) => p.department_id === d.id);
-    const leads = people.filter((p) => p.active && (p.role === 'manager' || p.role === 'admin'));
-    const loose = people.filter((p) => !p.team_id || !teams.some((t) => t.id === p.team_id));
-    const n = numbers(people.map((p) => p.id));
-    const row = (name, ps, extra = '') => {
-      const tn = numbers(ps.map((p) => p.id));
-      return `<span class="dept-team-name"><span data-name>${name}</span></span>
-        <span class="dept-team-people">${ps.length ? avatarStack(ps, 3) : ''}<span class="num${ps.length ? '' : ' zero'}">${ps.length}</span></span>
-        <span class="num${tn.open ? '' : ' zero'}">${tn.open}</span>${extra}`;
+    const { teams, people, leads, loose } = deptPeople(d, live);
+    const n = workOf(people.map((p) => p.id));
+    const max = Math.max(1, ...people.map((p) => workOf([p.id]).open.length));
+    const teamRow = (key, name, ps, acts) => {
+      const tn = workOf(ps.map((p) => p.id)); const open = deptOpen.has(key);
+      return `<div class="dept-team-wrap${open ? ' open' : ''}">
+        <div class="dept-team" ${acts ? 'data-rename-box' : ''}>
+          <button class="dept-team-name" data-team-toggle="${esc(key)}" aria-expanded="${open}" ${ps.length ? '' : 'disabled'}>${icon.chev(14)}<span data-name>${name}</span></button>
+          <span class="dept-team-people">${ps.length ? avatarStack(ps, 3) : ''}<span class="num${ps.length ? '' : ' zero'}">${ps.length}</span></span>
+          <span class="num${tn.open.length ? '' : ' zero'}">${tn.open.length}${tn.overdue.length ? `<i class="dot-red" title="${tn.overdue.length} overdue"></i>` : ''}</span>${acts || '<span></span>'}
+        </div>
+        <div class="dept-members" ${open ? '' : 'hidden'}>${ps.map((p) => memberRow(p, max)).join('')}</div>
+      </div>`;
     };
     return `<article class="card dept-card" data-dept-card="${esc(d.id)}">
       <header class="dept-head" data-rename-box>
         <span class="dept-badge tone-${deptTone(d.id)}" aria-hidden="true">${esc(deptInitials(d.name))}</span>
-        <div class="dept-title"><h3 data-name>${esc(d.name)}</h3><span class="small muted">${plural(teams.length, 'team')} · ${plural(people.length, 'person', 'people')}</span></div>
+        <a class="dept-title" href="#/departments/${encodeURIComponent(d.id)}"><h3 data-name>${esc(d.name)}</h3><span class="small muted">${plural(teams.length, 'team')} · ${plural(people.length, 'person', 'people')}</span></a>
         <div class="dept-acts">
           <button class="icon-btn" data-edit-dept="${esc(d.id)}" data-current="${esc(d.name)}" aria-label="Rename ${esc(d.name)}" title="Rename">${icon.pencil(15)}</button>
           <button class="icon-btn danger" data-del-dept="${esc(d.id)}" aria-label="Delete ${esc(d.name)}" title="Delete">${icon.trash(15)}</button>
         </div>
       </header>
-      <div class="dept-leads">${leads.length ? `${avatarStack(leads, 3)}<span class="small"><span class="muted">Led by</span> ${esc(namesLine(leads.slice(0, 2)))}${leads.length > 2 ? ` +${leads.length - 2}` : ''}</span>` : '<span class="small muted">No manager in this department yet</span>'}</div>
+      <div class="dept-leads">${leadsLine(leads)}</div>
       <div class="dept-stats">
         <div><b>${people.length}</b><span>People</span></div>
-        <div><b>${n.open}</b><span>Open tasks</span></div>
-        <div class="${n.overdue ? 'warn' : ''}"><b>${n.overdue}</b><span>Overdue</span></div>
-        <div><b>${n.done}</b><span>Completed</span></div>
+        <div><b>${n.open.length}</b><span>Open tasks</span></div>
+        <div class="${n.overdue.length ? 'warn' : ''}"><b>${n.overdue.length}</b><span>Overdue</span></div>
+        <div><b>${n.done.length}</b><span>Completed</span></div>
       </div>
+      <div class="dept-progress">${statusBar(n)}<div class="small muted">${n.rate === null ? 'No tasks yet' : `${pct(n.rate)} done${n.onTime === null ? '' : ` · ${pct(n.onTime)} on time`} · ${n.done30} finished in the last 30 days`}</div></div>
       <div class="dept-teams">
         <div class="dept-team dept-team-headrow"><span>Teams</span><span class="num">People</span><span class="num">Open</span><span></span></div>
-        ${teams.map((t) => `<div class="dept-team" data-rename-box>${row(esc(t.name), people.filter((p) => p.team_id === t.id), `
-          <span class="dept-team-acts"><button class="icon-btn" data-edit-team="${esc(t.id)}" data-current="${esc(t.name)}" aria-label="Rename ${esc(t.name)}" title="Rename">${icon.pencil(14)}</button><button class="icon-btn danger" data-del-team="${esc(t.id)}" aria-label="Delete ${esc(t.name)}" title="Delete">${icon.trash(14)}</button></span>`)}</div>`).join('')
+        ${teams.map((t) => teamRow(t.id, esc(t.name), people.filter((p) => p.team_id === t.id), `
+          <span class="dept-team-acts"><button class="icon-btn" data-edit-team="${esc(t.id)}" data-current="${esc(t.name)}" aria-label="Rename ${esc(t.name)}" title="Rename">${icon.pencil(14)}</button><button class="icon-btn danger" data-del-team="${esc(t.id)}" aria-label="Delete ${esc(t.name)}" title="Delete">${icon.trash(14)}</button></span>`)).join('')
           || '<div class="dept-team-empty small muted">No teams yet. Add one below to group people in this department.</div>'}
-        ${teams.length && loose.length ? `<div class="dept-team loose">${row('<i>Not in a team</i>', loose, '<span></span>')}</div>` : ''}
+        ${loose.length ? teamRow('loose:' + d.id, teams.length ? '<i>Not in a team</i>' : '<i>Everyone</i>', loose, '') : ''}
       </div>
       <form class="team-form dept-add" data-dept="${esc(d.id)}"><input class="input" maxlength="60" placeholder="New team in ${esc(d.name)}" aria-label="New team in ${esc(d.name)}"><button class="btn sm" type="submit">${icon.plus(14)} Add team</button></form>
+      <footer class="dept-foot">
+        <button class="btn ghost sm" data-invite-dept="${esc(d.id)}">${icon.plus(14)} Add person</button>
+        <a class="btn ghost sm" href="#/departments/${encodeURIComponent(d.id)}">Open department ${icon.chevR(14)}</a>
+      </footer>
     </article>`;
   }).join('');
   return `<section class="dept-section">
-    <div class="dept-section-head"><div><h2>Departments & teams</h2><p class="small muted">${state.departments.length ? `${plural(state.departments.length, 'department')} · ${plural(state.teams.length, 'team')}` : 'Create a department, then add its teams.'}</p></div>
+    <div class="dept-section-head"><div><h2>Departments & teams</h2><p class="small muted">${state.departments.length ? `${plural(state.departments.length, 'department')} · ${plural(state.teams.length, 'team')} · tap a team to see its people` : 'Create a department, then add its teams.'}</p></div>
       <form id="dept-form" class="dept-new"><input class="input" id="dept-name" maxlength="60" placeholder="New department" aria-label="New department name"><button class="btn primary sm" type="submit">${icon.plus(14)} Add department</button></form></div>
-    ${state.departments.length ? `<div class="dept-grid">${cards}</div>` : `<div class="card dept-empty"><span class="dept-badge tone-gray">${icon.team ? icon.team(18) : ''}</span><div><b>No departments yet</b><div class="small muted">Add your first department above. Each one gets its own card with its teams, people and task numbers.</div></div></div>`}
+    ${state.departments.length ? `<div class="dept-grid">${cards}</div>` : `<div class="card dept-empty"><span class="dept-badge tone-gray">${icon.team(18)}</span><div><b>No departments yet</b><div class="small muted">Add your first department above. Each one gets its own card with its teams, people and task numbers.</div></div></div>`}
   </section>`;
+}
+// Wires the shared bits of department cards and the department page.
+function wireDeptBits() {
+  $$('[data-team-toggle]').forEach((b) => b.addEventListener('click', () => {
+    const k = b.dataset.teamToggle; const open = !deptOpen.has(k);
+    if (open) deptOpen.add(k); else deptOpen.delete(k);
+    const wrap = b.closest('.dept-team-wrap'); wrap.classList.toggle('open', open);
+    b.setAttribute('aria-expanded', open); $('.dept-members', wrap).hidden = !open;
+  }));
+  $$('[data-invite-dept]').forEach((b) => b.addEventListener('click', () => openInvite(b.dataset.inviteDept, b.dataset.inviteTeam || '')));
+  $$('.dept-member[data-member]').forEach((r) => {
+    const go = () => openPersonEditor(person(r.dataset.member));
+    r.addEventListener('click', go); r.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+  });
+  $$('[data-open-task]').forEach((r) => r.addEventListener('click', () => { const t = state.tasks.find((x) => x.id === r.dataset.openTask); if (t) openTask(t); }));
+}
+
+// Full page for one department: numbers, status mix, each team with its people and
+// their load, what is overdue and what was finished lately.
+function renderDepartment(id) {
+  const d = state.departments.find((x) => x.id === id);
+  if (!d) { location.hash = '#/people'; return; }
+  const live = state.profiles.filter((p) => !p.deleted_at);
+  const { teams, people, leads, loose } = deptPeople(d, live);
+  const w = workOf(people.map((p) => p.id));
+  const max = Math.max(1, ...people.map((p) => workOf([p.id]).open.length));
+  const groups = [...teams.map((t) => ({ t, ps: people.filter((p) => p.team_id === t.id) })), ...(loose.length ? [{ t: null, ps: loose }] : [])];
+  const byLoad = (a, b) => workOf([b.id]).open.length - workOf([a.id]).open.length || a.full_name.localeCompare(b.full_name);
+  const taskRow = (t, right) => `<button class="dept-task" data-open-task="${esc(t.id)}">${avatar(person(t.assigned_to), 'sm')}<span class="dept-task-main"><b>${esc(t.title)}</b><span class="small muted">${esc(person(t.assigned_to).full_name)}</span></span><span class="small dept-task-right">${right}</span></button>`;
+  const overdue = [...w.overdue].sort((a, b) => a.due_date.localeCompare(b.due_date));
+  const recent = [...w.done].filter((t) => t.completed_at).sort((a, b) => b.completed_at.localeCompare(a.completed_at)).slice(0, 6);
+  const daysLate = (t) => Math.round((new Date(todayISO()) - new Date(t.due_date)) / 864e5);
+  $('#view').innerHTML = `
+  <section class="content dept-page">
+    <a class="dept-back" href="#/people">${icon.chevL(16)} People & Teams</a>
+    <div class="dept-hero card">
+      <span class="dept-badge lg tone-${deptTone(d.id)}" aria-hidden="true">${esc(deptInitials(d.name))}</span>
+      <div class="dept-hero-main"><h1>${esc(d.name)}</h1><div class="small muted">${plural(teams.length, 'team')} · ${plural(people.length, 'person', 'people')}</div><div class="dept-leads">${leadsLine(leads)}</div></div>
+      <div class="dept-hero-acts"><button class="btn sm" data-invite-dept="${esc(d.id)}">${icon.plus(14)} Add person</button></div>
+    </div>
+    <div class="dept-tiles">
+      <div class="card"><span>People</span><b>${people.length}</b><small>${people.filter((p) => p.active).length} active</small></div>
+      <div class="card"><span>Open tasks</span><b>${w.open.length}</b><small>${w.byStatus.in_progress} in progress</small></div>
+      <div class="card ${w.overdue.length ? 'warn' : ''}"><span>Overdue</span><b>${w.overdue.length}</b><small>${w.overdue.length ? 'needs attention' : 'all on track'}</small></div>
+      <div class="card"><span>Finished, 30 days</span><b>${w.done30}</b><small>${w.done.length} completed in all</small></div>
+      <div class="card"><span>On time</span><b>${w.onTime === null ? '—' : pct(w.onTime)}</b><small>of tasks with a due date</small></div>
+    </div>
+    <div class="card dept-mix"><div class="dept-mix-head"><h2>Where the work is</h2><span class="small muted">${plural(w.tasks.length, 'task')}${w.rate === null ? '' : ` · ${pct(w.rate)} done`}</span></div>${statusBar(w)}${statusLegend(w)}</div>
+    <div class="dept-page-grid">
+      <div class="dept-page-teams">
+        ${groups.length ? groups.map(({ t, ps }) => {
+          const tw = workOf(ps.map((p) => p.id));
+          return `<div class="card dept-team-card">
+            <div class="dept-team-card-head"><div><h3>${t ? esc(t.name) : 'Not in a team'}</h3><span class="small muted">${plural(ps.length, 'person', 'people')} · ${tw.open.length} open${tw.overdue.length ? ` · <span class="od">${tw.overdue.length} overdue</span>` : ''}</span></div>
+              ${t ? `<button class="btn ghost sm" data-invite-dept="${esc(d.id)}" data-invite-team="${esc(t.id)}">${icon.plus(14)} Add</button>` : ''}</div>
+            ${ps.length ? `<div class="dept-members">${[...ps].sort(byLoad).map((p) => memberRow(p, max)).join('')}</div>` : '<div class="small muted" style="padding:8px 2px">No one in this team yet.</div>'}
+          </div>`;
+        }).join('') : '<div class="card small muted">No teams or people yet.</div>'}
+      </div>
+      <div class="dept-page-side">
+        <div class="card"><h2>Overdue <span class="muted small">${overdue.length || ''}</span></h2>
+          ${overdue.length ? `<div class="dept-tasks">${overdue.slice(0, 8).map((t) => taskRow(t, `<span class="od">${daysLate(t)}d late</span>`)).join('')}</div>${overdue.length > 8 ? `<div class="small muted" style="margin-top:8px">+${overdue.length - 8} more</div>` : ''}` : `<div class="dept-calm">${icon.check(18)}<span class="small">Nothing overdue. Nice.</span></div>`}</div>
+        <div class="card"><h2>Recently finished</h2>
+          ${recent.length ? `<div class="dept-tasks">${recent.map((t) => taskRow(t, esc(fmtDate(istDate(t.completed_at))))).join('')}</div>` : '<div class="small muted">Nothing completed yet.</div>'}</div>
+      </div>
+    </div>
+  </section>`;
+  wireDeptBits();
 }
 
 async function renderPeople() {
@@ -2516,7 +2630,8 @@ async function renderPeople() {
       <p class="small muted">Click <b>Activate now</b> to create their account with a password you choose, or share the app link so they activate it themselves.</p></div>` : ''}
   </section>`;
 
-  $('#invite-btn').addEventListener('click', openInvite);
+  $('#invite-btn').addEventListener('click', () => openInvite());
+  wireDeptBits();
   $$('[data-person]').forEach((r) => r.addEventListener('click', () => {
     const p = person(r.dataset.person);
     if (isAdmin()) openPersonEditor(p);
@@ -3652,7 +3767,7 @@ function openActivate(inv) {
         const pass = $('#act-pw', ov).value;
         if (pass.length < 8) throw new Error('Use at least 8 characters.');
         await activateAccount(inv.email, pass, inv.full_name);
-        closeSheet(); renderPeople();
+        closeSheet(); route();
       } catch (ex) { $('#act-error', ov).textContent = friendlyAuthError(ex); btn.disabled = false; }
     });
   });
@@ -3686,9 +3801,10 @@ function deptOptions(selected) {
   return `<option value="">No department</option>` + state.departments.map((d) => `<option value="${esc(d.id)}" ${d.id === selected ? 'selected' : ''}>${esc(d.name)}</option>`).join('');
 }
 
-function openInvite() {
+function openInvite(presetDept = '', presetTeam = '') {
+  if (typeof presetDept !== 'string') presetDept = '';
   const admin = isAdmin();
-  const dept = admin ? (state.departments[0]?.id || '') : state.me.department_id;
+  const dept = admin ? (presetDept || state.departments[0]?.id || '') : state.me.department_id;
   openSheet(`${sheetHead('Add a person')}
     <form id="inv-form" novalidate><div class="sheet-body">
       <div class="notice">${icon.info(18)}<div>They will activate their own account with this email and choose a password. Nobody else can sign up.</div></div>
@@ -3703,7 +3819,7 @@ function openInvite() {
         <div class="field"><label>Department</label><select class="select" id="i-dept" ${admin ? '' : 'disabled'}>${deptOptions(dept)}</select></div>
       </div>
       <div class="row">
-        <div class="field"><label>Team</label><select class="select" id="i-team">${teamOptions(dept)}</select></div>
+        <div class="field"><label>Team</label><select class="select" id="i-team">${teamOptions(dept, presetTeam)}</select></div>
         <div class="field"><label>Reports to</label><select class="select" id="i-mgr">${managerOptions(state.me.id)}</select></div>
       </div>
       <label class="check-row"><input type="checkbox" id="i-now" checked> <span><b>Activate account now</b><br><span class="small muted">Create their login immediately with a temporary password (copied for you to share).</span></span></label>
@@ -3728,10 +3844,10 @@ function openInvite() {
           const pass = $('#i-pw', ov).value;
           if (pass.length < 8) throw new Error('Use a temporary password of at least 8 characters.');
           try { await activateAccount(email, pass, $('#i-name', ov).value.trim()); }
-          catch (ex2) { closeSheet(); renderPeople(); return toast('Added, but not activated yet', friendlyAuthError(ex2), 'orange'); }
+          catch (ex2) { closeSheet(); route(); return toast('Added, but not activated yet', friendlyAuthError(ex2), 'orange'); }
         } else toast('Person added', `${email} can now activate their account.`, 'green', icon.check);
         closeSheet();
-        renderPeople();
+        route();
       } catch (ex) { $('#i-error', ov).textContent = friendlyAuthError(ex); }
     });
   });
@@ -3791,14 +3907,14 @@ function openPersonEditor(p) {
     $('#p-kpi', ov).addEventListener('click', () => { closeSheet(); location.hash = '#/kpi/' + encodeURIComponent(p.id); });
     $('#p-delete', ov)?.addEventListener('click', () => { closeSheet(true); openDeleteUser(p); });
     $('#p-active', ov)?.addEventListener('click', async () => {
-      try { await store.updateProfile(p.id, { active: !p.active }); await loadAll(); closeSheet(); renderPeople(); } catch (ex) { fail(ex); }
+      try { await store.updateProfile(p.id, { active: !p.active }); await loadAll(); closeSheet(); route(); } catch (ex) { fail(ex); }
     });
     $('#p-form', ov).addEventListener('submit', async (e) => {
       e.preventDefault();
       const patch = { full_name: $('#p-name', ov).value.trim(), title: $('#p-title', ov).value.trim(),
         department_id: $('#p-dept', ov).value || null, team_id: $('#p-team', ov).value || null, manager_id: $('#p-mgr', ov).value || null };
       if (p.id !== state.me.id) patch.role = $('#p-role', ov).value;
-      try { await store.updateProfile(p.id, patch); await loadAll(); closeSheet(); renderPeople(); toast('Saved', '', 'green', icon.check); } catch (ex) { fail(ex); }
+      try { await store.updateProfile(p.id, patch); await loadAll(); closeSheet(); route(); toast('Saved', '', 'green', icon.check); } catch (ex) { fail(ex); }
     });
   });
 }
@@ -3844,7 +3960,7 @@ function openDeleteUser(p) {
       go.disabled = true; go.textContent = 'Deleting…';
       try {
         const n = await store.adminDeleteUser(p.id, heir);
-        await loadAll(); closeSheet(); renderPeople();
+        await loadAll(); closeSheet(); route();
         toast('User deleted', n ? (heir ? `${n} open task${n === 1 ? '' : 's'} moved to ${person(heir).full_name}.` : `${n} open task${n === 1 ? '' : 's'} deleted.`) : `${p.full_name} can no longer sign in.`, 'gray', icon.trash);
       } catch (ex) { $('#del-error', ov).textContent = ex.message; go.disabled = false; go.innerHTML = `${icon.trash(16)} Delete user`; }
     });
