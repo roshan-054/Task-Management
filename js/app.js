@@ -1136,6 +1136,16 @@ function emptyState(h) {
 
 const REPEATS = { daily: 'Every day', weekdays: 'Every weekday (Mon–Fri)', weekly: 'Every week', monthly: 'Every month' };
 const REPEAT_SHORT = { daily: 'Daily', weekdays: 'Weekdays', weekly: 'Weekly', monthly: 'Monthly' };
+// Weekly repeats can land on chosen weekdays (ISO numbers: 1 = Mon … 7 = Sun).
+const WEEKDAYS = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6, 'Sat'], [7, 'Sun']];
+const isoDow = (ymd) => new Date((ymd || localToday()) + 'T00:00:00').getDay() || 7;
+const repeatDays = (t) => t && t.repeat === 'weekly' && Array.isArray(t.repeat_days) && t.repeat_days.length ? [...t.repeat_days].map(Number).sort((a, b) => a - b) : null;
+const dayNames = (days, sep = ', ') => days.map((n) => WEEKDAYS[n - 1][1]).join(sep);
+const repeatLong = (t) => { const d = repeatDays(t); return d ? `Every week on ${dayNames(d)}` : REPEATS[t.repeat]; };
+const repeatShort = (t) => { const d = repeatDays(t); return d ? `Weekly · ${dayNames(d)}` : REPEAT_SHORT[t.repeat]; };
+// First date on or after `from` (YYYY-MM-DD) that falls on one of the days.
+const nextOnDays = (from, days) => { const d = new Date(from + 'T00:00:00'); for (let i = 0; i < 7 && !days.includes(d.getDay() || 7); i++) d.setDate(d.getDate() + 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const repeatDaysReady = () => store.mode === 'demo' || state.tasks.some((t) => 'repeat_days' in t);
 const repeatReady = () => store.mode === 'demo' || state.tasks.some((t) => 'repeat' in t);
 const STATUS_HINT = { not_started: 'Not picked up yet', in_progress: 'Being worked on', on_hold: 'Paused or blocked', completed: 'Done' };
 function statusSelect(t) {
@@ -1230,7 +1240,7 @@ function taskCard(t, i = 0) {
       ${platformChip(t)}
       ${dueChip(t)}
       ${isMeeting(t) ? `<span class="meet-chip" title="Meeting">${icon.people(12)}Meeting</span>` : ''}
-      ${t.repeat && REPEATS[t.repeat] ? `<span class="rep-chip" title="Repeats ${esc(REPEATS[t.repeat].toLowerCase())}">${icon.repeat(12)}${esc(REPEAT_SHORT[t.repeat])}</span>` : ''}
+      ${t.repeat && REPEATS[t.repeat] ? `<span class="rep-chip" title="Repeats ${esc(repeatLong(t).toLowerCase())}">${icon.repeat(12)}${esc(repeatShort(t))}</span>` : ''}
       ${locked ? `<span class="lock" title="${isMeeting(t) ? `Only ${esc(creator.full_name)} can change this meeting or mark it complete. You can add remarks.` : 'Assigned by someone else. You can update the status only.'}">${icon.lock(13)}</span>` : ''}
       ${canEditTask(t) ? `<button type="button" class="card-del" data-card-del="${esc(t.id)}" aria-label="Delete task" title="Delete task">${icon.trash(14)}</button>` : ''}
     </div>
@@ -1268,7 +1278,7 @@ function taskTable(list, whoKey) {
       return `<tr class="lv-row ${t.status === 'completed' ? 'done' : ''}" data-id="${esc(t.id)}" tabindex="0">
         <td class="lv-n">${i + 1}</td>
         <td class="lv-title"><span class="lv-t">${esc(t.title)}</span>
-          <span class="lv-sub">${isMeeting(t) ? `<span class="meet-chip">${icon.people(12)}Meeting</span>` : ''}<span class="lv-m pill tone-${p.tone}">${p.label}</span>${pl ? `<span class="lv-m lv-mp">${icon.tag(12)}${esc(pl.name)}</span>` : ''}${t.due_date ? `<span class="lv-m ${overdue ? 'is-over' : ''}">${icon.cal(12)}${esc(short(t.due_date))}</span>` : ''}${blocked ? `<span class="lv-flag" title="Blocked">${icon.alert(12)} Blocked</span>` : ''}${rc ? `<span class="lv-rc" title="${rc} remark${rc === 1 ? '' : 's'}">${icon.chat(12)} ${rc}</span>` : ''}${t.repeat && REPEAT_SHORT[t.repeat] ? `<span class="lv-rc" title="Repeats ${esc(REPEATS[t.repeat].toLowerCase())}">${icon.repeat(12)}</span>` : ''}</span></td>
+          <span class="lv-sub">${isMeeting(t) ? `<span class="meet-chip">${icon.people(12)}Meeting</span>` : ''}<span class="lv-m pill tone-${p.tone}">${p.label}</span>${pl ? `<span class="lv-m lv-mp">${icon.tag(12)}${esc(pl.name)}</span>` : ''}${t.due_date ? `<span class="lv-m ${overdue ? 'is-over' : ''}">${icon.cal(12)}${esc(short(t.due_date))}</span>` : ''}${blocked ? `<span class="lv-flag" title="Blocked">${icon.alert(12)} Blocked</span>` : ''}${rc ? `<span class="lv-rc" title="${rc} remark${rc === 1 ? '' : 's'}">${icon.chat(12)} ${rc}</span>` : ''}${t.repeat && REPEAT_SHORT[t.repeat] ? `<span class="lv-rc" title="Repeats ${esc(repeatLong(t).toLowerCase())}">${icon.repeat(12)}</span>` : ''}</span></td>
         <td class="lv-plat">${pl ? `<span class="plat-chip">${icon.tag(12)}${esc(pl.name)}</span>` : '<span class="muted">—</span>'}</td>
         <td class="lv-pr"><span class="pill tone-${p.tone}">${p.label}</span></td>
         <td class="lv-date lv-start">${t.start_date ? esc(short(t.start_date)) : '<span class="muted">—</span>'}</td>
@@ -1295,7 +1305,7 @@ async function changeStatus(id, status) {
     const updated = await store.updateTask(id, { status });
     Object.assign(t, updated);
     if (status === 'completed') await completeLinkedTodos(id);
-    if (status === 'completed' && t.repeat) { try { state.tasks = await store.listTasks(); } catch {} toast('Next one created', `"${t.title}" repeats ${REPEATS[t.repeat].toLowerCase()}.`, 'blue', icon.repeat); }
+    if (status === 'completed' && t.repeat) { try { state.tasks = await store.listTasks(); } catch {} toast('Next one created', `"${t.title}" repeats ${repeatLong(t).toLowerCase()}.`, 'blue', icon.repeat); }
     if (status === 'completed') toast('Nice work', isMeeting(t) && attendeesOf(t).length ? 'Everyone in the meeting has been notified.' : t.created_by !== state.me.id ? `${person(t.created_by).full_name} has been notified.` : isMeeting(t) ? 'Meeting marked as done.' : 'Task completed.', 'green', icon.check);
   } catch (e) { t.status = prev; fail(e); }
   if (/^#\/(tasks|assigned|all|waiting)/.test(location.hash)) renderTaskView();
@@ -1508,7 +1518,7 @@ function taskSummary(t) {
       ${t.start_date ? `<span class="ts-chip">${icon.play(14)}Start ${esc(fmtDate(t.start_date))}</span>` : ''}
       ${t.due_date ? `<span class="ts-chip ${d ? 'due-' + d.state : ''}">${icon.cal(14)}Due ${esc(fmtDate(t.due_date))}${t.due_time ? ', ' + esc(fmtTime(t.due_time)) : ''}${d && d.state !== 'ok' && d.state !== 'done' ? ` · ${esc(d.label)}` : ''}</span>` : `<span class="ts-chip">${icon.cal(14)}No due date</span>`}
       ${pl ? `<span class="ts-chip plat">${icon.tag(14)}${esc(pl.name)}</span>` : ''}
-      ${t.repeat && REPEATS[t.repeat] ? `<span class="ts-chip">${icon.repeat(14)}${esc(REPEATS[t.repeat])}</span>` : ''}
+      ${t.repeat && REPEATS[t.repeat] ? `<span class="ts-chip">${icon.repeat(14)}${esc(repeatLong(t))}</span>` : ''}
     </div>
     <div class="ts-meta">${t.imported ? 'Imported from a sheet · ' : ''}Created ${esc(fmtDateTime(t.created_at))}${t.completed_at && t.status === 'completed' ? ` · Completed ${esc(fmtDateTime(t.completed_at))}` : ''}</div>
   </section>`;
@@ -1530,6 +1540,9 @@ function openTaskEditor(t = null, prefill = {}) {
   if (restored && draft.task_type === 'meeting' && !canCreateMeeting()) draft.task_type = 'task';
   if (restored && !isManager()) draft.assigned_to = state.me.id;
   const data = t || { ...blank, ...(restored ? draft : {}), ...prefill };
+  const lockRepeat = editing && t.created_by !== state.me.id && !isAdmin();
+  const days = new Set(repeatDays({ repeat: 'weekly', repeat_days: data.repeat_days }) || [isoDow(data.due_date)]);
+  let daysTouched = !!(data.repeat_days && data.repeat_days.length);
   let kind = isMeeting(data) ? 'meeting' : 'task';
   const showType = isMeeting(data) || canCreateMeeting();
   const attendees = new Set(data.attendees || []);
@@ -1562,11 +1575,14 @@ function openTaskEditor(t = null, prefill = {}) {
       <div class="row">
         <div class="field"><label for="t-time">Time <span class="muted" style="font-weight:400">(optional)</span></label><input type="hidden" id="t-time" value="${esc(data.due_time || '')}"><div data-timepick></div></div>
         <div class="field"><label for="t-repeat">${icon.repeat(14)} Repeat</label>
-        <select class="select" id="t-repeat" ${editing && t.created_by !== state.me.id && !isAdmin() ? 'disabled' : ''}>
+        <select class="select" id="t-repeat" ${lockRepeat ? 'disabled' : ''}>
           <option value="">Doesn't repeat</option>${Object.entries(REPEATS).map(([k, v]) => `<option value="${k}" ${data.repeat === k ? 'selected' : ''}>${v}</option>`).join('')}
         </select>
-        <span class="small muted" id="t-repeat-hint">${data.repeat ? 'Next one is created when this is completed.' : ''}</span></div>
+        <span class="small muted" id="t-repeat-hint"></span></div>
       </div>
+      <div class="field" id="t-days-field" ${data.repeat === 'weekly' ? '' : 'hidden'}><label id="t-days-l">Repeat on</label>
+        <div class="day-chips" role="group" aria-labelledby="t-days-l">${WEEKDAYS.map(([n, l]) => `<button type="button" class="day-chip ${days.has(n) ? 'on' : ''}" data-day="${n}" aria-pressed="${days.has(n)}" ${lockRepeat ? 'disabled' : ''}>${l}</button>`).join('')}</div>
+        <span class="small muted">Pick one day or several.</span></div>
       <div data-reminders></div>
       <div class="field"><label>Related links</label>
         <div id="links" style="display:grid;gap:8px">${(data.links || []).map(linkRow).join('')}</div>
@@ -1610,6 +1626,7 @@ function openTaskEditor(t = null, prefill = {}) {
           due_date: $('#t-due', ov).value,
           due_time: $('#t-time', ov).value,
           repeat: $('#t-repeat', ov).value,
+          repeat_days: $('#t-repeat', ov).value === 'weekly' ? [...days] : null,
           platform_id: chosenPlat || null,
           attendees: [...attendees],
           links: $$('.link-row', ov).map((r) => ({ label: $('[data-l=label]', r).value, url: $('[data-l=url]', r).value })),
@@ -1665,7 +1682,33 @@ function openTaskEditor(t = null, prefill = {}) {
       if (!['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp'].includes(e.key)) return; e.preventDefault();
       const bs = $$('.st-opt', ov); const i = bs.indexOf(document.activeElement); const n = bs[(i + (/Right|Down/.test(e.key) ? 1 : -1) + bs.length) % bs.length]; n.focus(); n.click();
     });
-    $('#t-repeat', ov).addEventListener('change', (e) => { $('#t-repeat-hint', ov).textContent = e.target.value ? 'Next one is created when this is completed.' : ''; });
+    const repeatHint = () => {
+      const rp = $('#t-repeat', ov).value;
+      $('#t-days-field', ov).hidden = rp !== 'weekly';
+      if (rp !== 'weekly') { $('#t-repeat-hint', ov).textContent = rp ? 'Next one is created when this is completed.' : ''; return; }
+      const d = [...days].sort((a, b) => a - b);
+      const due = $('#t-due', ov).value;
+      const off = due && !d.includes(isoDow(due));
+      $('#t-repeat-hint', ov).textContent = off
+        ? `This one is due ${WEEKDAYS[isoDow(due) - 1][1]}, then every ${dayNames(d, ' & ')}.`
+        : `Next one is created on the next ${dayNames(d, ' or ')} when this is completed.`;
+    };
+    // Until a day is picked by hand, the day follows the due date.
+    const syncDaysToDue = () => {
+      if (daysTouched) return;
+      days.clear(); days.add(isoDow($('#t-due', ov).value));
+      $$('.day-chip', ov).forEach((b) => { const on = days.has(+b.dataset.day); b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
+    };
+    $('#t-repeat', ov).addEventListener('change', () => { syncDaysToDue(); repeatHint(); });
+    $$('.day-chip', ov).forEach((b) => b.addEventListener('click', () => {
+      const n = +b.dataset.day;
+      if (days.has(n) && days.size === 1) return;  // keep at least one day
+      if (days.has(n)) days.delete(n); else days.add(n);
+      daysTouched = true;
+      b.classList.toggle('on', days.has(n)); b.setAttribute('aria-pressed', String(days.has(n)));
+      repeatHint(); saveDraft();
+    }));
+    repeatHint();
     mountTimePicker($('[data-timepick]', ov), $('#t-time', ov));
     rem = mountReminders($('[data-reminders]', ov), {
       task: t, getDue: () => ({ date: $('#t-due', ov).value || ($('#t-time', ov).value ? localToday() : ''), time: $('#t-time', ov).value }),
@@ -1683,6 +1726,7 @@ function openTaskEditor(t = null, prefill = {}) {
     ['#t-due', '#t-time'].forEach((sel) => ['change', 'input'].forEach((ev) => $(sel, ov).addEventListener(ev, () => {
       // Picking a time with no date means today.
       if (sel === '#t-time' && $('#t-time', ov).value && !$('#t-due', ov).value) $('#t-due', ov).value = localToday();
+      syncDaysToDue(); repeatHint();
       rem.redraw();
     })));
     const linksEl = $('#links', ov);
@@ -1734,7 +1778,9 @@ function openTaskEditor(t = null, prefill = {}) {
       if (!state.remindersReady && !payload.due_time) delete payload.due_time;  // database not updated yet
       const rp = $('#t-repeat', ov).value || null;
       if (repeatReady() || rp) payload.repeat = rp;
-      if (rp && !payload.due_date) payload.due_date = localToday();
+      const rd = rp === 'weekly' ? [...days].sort((a, b) => a - b) : null;
+      if (rd || repeatDaysReady()) payload.repeat_days = rd;
+      if (rp && !payload.due_date) payload.due_date = rd ? nextOnDays(localToday(), rd) : localToday();
       if (kind === 'meeting' || (meetingsReady() && 'task_type' in data)) { payload.task_type = kind; payload.attendees = kind === 'meeting' ? [...attendees] : []; }
       if (auto && !payload.assigned_to) payload.assigned_to = state.me.id;
       if (!payload.title) return { payload, error: kind === 'meeting' ? 'Give the meeting a title.' : 'Give the task a title.', focus: '#t-title' };
