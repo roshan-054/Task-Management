@@ -1218,8 +1218,16 @@ function platformChip(t) {
   return pl ? `<span class="plat-chip" title="Platform: ${esc(pl.name)}${pl.archived ? ' (removed)' : ''}">${icon.tag(12)}${esc(pl.name)}</span>` : '';
 }
 
-function personChip(label, p) {
-  return `<div class="who-block"><span class="k">${label}</span><span class="v">${avatar(p, 'sm')}<span>${p.id === state.me.id ? 'You' : esc(p.full_name)}</span></span></div>`;
+// Board/cards: who gave it and who has it, on one short line (full names in the tooltip).
+function cardWho(t, creator, assignee) {
+  const nm = (p) => p.id === state.me.id ? 'You' : esc(p.full_name.split(' ')[0]);
+  const full = (p) => p.id === state.me.id ? 'you' : p.full_name;
+  if (isMeeting(t)) {
+    const at = attendeesOf(t);
+    return `<span class="tcard-who" title="${esc(`Organiser: ${full(creator)}${at.length ? ` · People: ${at.map(full).join(', ')}` : ' · No one tagged'}`)}">${avatar(creator, 'sm')}${at.length ? `<span class="who-sep">${icon.people(12)}</span>${avatarStack(at, 3)}` : ''}</span>`;
+  }
+  if (creator.id === assignee.id) return `<span class="tcard-who" title="${esc(`Assigned by ${full(creator)} to ${full(assignee)}`)}">${avatar(assignee, 'sm')}<span class="who-n">${nm(assignee)}</span></span>`;
+  return `<span class="tcard-who" title="${esc(`Assigned by ${full(creator)} to ${full(assignee)}`)}">${avatar(creator, 'sm')}<span class="who-sep">→</span>${avatar(assignee, 'sm')}<span class="who-n">${nm(assignee)}</span></span>`;
 }
 
 function taskCard(t, i = 0) {
@@ -1242,27 +1250,26 @@ function taskCard(t, i = 0) {
       ${dueChip(t)}
       ${isMeeting(t) ? `<span class="meet-chip" title="Meeting">${icon.people(12)}Meeting</span>` : ''}
       ${t.repeat && REPEATS[t.repeat] ? `<span class="rep-chip" title="Repeats ${esc(repeatLong(t).toLowerCase())}">${icon.repeat(12)}${esc(repeatShort(t))}</span>` : ''}
-      ${locked ? `<span class="lock" title="${isMeeting(t) ? `Only ${esc(creator.full_name)} can change this meeting or mark it complete. You can add remarks.` : 'Assigned by someone else. You can update the status only.'}">${icon.lock(13)}</span>` : ''}
-      <button type="button" class="card-dup" data-dup="${esc(t.id)}" aria-label="Duplicate task" title="Duplicate">${icon.copy(14)}</button>
-      ${canEditTask(t) ? `<button type="button" class="card-del" data-card-del="${esc(t.id)}" aria-label="Delete task" title="Delete task">${icon.trash(14)}</button>` : ''}
+      ${locked ? `<span class="lock" title="${isMeeting(t) ? `Only ${esc(creator.full_name)} can change this meeting or mark it complete. You can add remarks.` : 'Assigned by someone else. You can update the status only.'}">${icon.lock(12)}</span>` : ''}
+      <span class="tcard-acts">
+        <button type="button" class="card-dup" data-dup="${esc(t.id)}" aria-label="Duplicate task" title="Duplicate">${icon.copy(14)}</button>
+        ${canEditTask(t) ? `<button type="button" class="card-del" data-card-del="${esc(t.id)}" aria-label="Delete task" title="Delete task">${icon.trash(14)}</button>` : ''}
+      </span>
     </div>
     <h3 class="tcard-title">${esc(t.title)}</h3>
     ${t.description ? `<p class="task-desc">${esc(t.description)}</p>` : ''}
-    ${links.length ? `<div class="links">${links.map((l) => `<a class="link-chip" href="${esc(l.href)}" target="_blank" rel="noopener noreferrer">${icon.link(13)}<span>${esc(l.label || new URL(l.href).hostname)}</span></a>`).join('')}</div>` : ''}
+    ${links.length ? `<div class="links">${links.map((l) => `<a class="link-chip" href="${esc(l.href)}" target="_blank" rel="noopener noreferrer">${icon.link(12)}<span>${esc(l.label || new URL(l.href).hostname)}</span></a>`).join('')}</div>` : ''}
     ${blockerBanner(t)}
-    <div class="tcard-people">
-      ${isMeeting(t) ? personChip('Organiser', creator) + `<div class="who-block"><span class="k">People</span><span class="v">${attendeesOf(t).length ? `${avatarStack(attendeesOf(t), 3)}<span>${esc(namesLine(attendeesOf(t)))}</span>` : '<span class="muted">No one tagged</span>'}</span></div>`
-        : personChip('Assigned by', creator) + personChip('Assigned to', assignee)}
-    </div>
     <div class="tcard-foot">
       ${canStatus ? statusSelect(t) : `<span class="pill dot tone-${statusOf(t.status).tone}">${statusOf(t.status).label}</span>`}
-      <span class="foot-icons">
-        ${nextReminder(t) ? `<span class="rem-count" title="Reminder ${esc(fmtDateTime(nextReminder(t).remind_at))}">${icon.bell(13)}</span>` : ''}
-        ${remarksFor(t.id).length ? `<span class="remark-count" title="Remarks">${icon.chat(13)} ${remarksFor(t.id).length}</span>` : ''}
-      </span>
+      ${cardWho(t, creator, assignee)}
     </div>
     <div class="tcard-when ${t.completed_at && t.status === 'completed' ? 'is-done' : ''}">
-      ${t.completed_at && t.status === 'completed' ? `${icon.check(13)}<span>Completed ${esc(fmtDateTime(t.completed_at))}</span>` : `<span>Added ${esc(timeAgo(t.created_at))}</span>`}
+      ${t.completed_at && t.status === 'completed' ? `${icon.check(12)}<span title="${esc(fmtDateTime(t.completed_at))}">Done ${esc(timeAgo(t.completed_at).replace('Just now', 'just now'))}</span>` : `<span>Added ${esc(timeAgo(t.created_at).replace('Just now', 'just now'))}</span>`}
+      <span class="foot-icons">
+        ${nextReminder(t) ? `<span class="rem-count" title="Reminder ${esc(fmtDateTime(nextReminder(t).remind_at))}">${icon.bell(12)}</span>` : ''}
+        ${remarksFor(t.id).length ? `<span class="remark-count" title="Remarks">${icon.chat(12)} ${remarksFor(t.id).length}</span>` : ''}
+      </span>
     </div>
   </article>`;
 }

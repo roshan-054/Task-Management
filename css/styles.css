@@ -1904,3 +1904,44 @@ a.dept-title:hover h3 { text-decoration: underline; text-underline-offset: 3px; 
 .lv-row:hover .lv-dup, .lv-row:focus-within .lv-dup, .lv-dup:focus-visible { opacity: 1; }
 .lv-dup:hover { background: var(--surface); color: var(--text); }
 @media (hover: none), (max-width: 720px) { .card-dup { opacity: 1; } .lv-dup { opacity: .7; } }
+
+/* ---------- v47: compact board / card-view task cards ---------- */
+.tcard { gap: 6px; padding: 10px 12px 9px 15px; }
+.col-body { gap: 8px; }
+.tcard-top { gap: 5px; padding-right: 0; }
+.tcard-top .pill, .tcard-top .plat-chip, .tcard-top .meet-chip, .tcard-top .rep-chip { height: 20px; padding: 0 7px; font-size: 11.5px; gap: 3px; }
+.tcard-top .due-chip { height: 20px; padding: 0 7px 0 3px; font-size: 11.5px; gap: 3px; }
+.tcard-top .due-chip svg { width: 15px; height: 15px; }
+.tcard-top .lock { display: inline-flex; color: var(--text-3); margin-left: 0; }
+.tcard-title { font-size: 14.5px; line-height: 1.3; -webkit-line-clamp: 2; }
+.tcard .task-desc { font-size: 12.5px; line-height: 1.4; color: var(--text-2); }
+.tcard .links { gap: 4px; }
+.tcard .link-chip { font-size: 11.5px; padding: 2px 8px; }
+/* Hover-only actions float over the top-right corner so they never push the title down. */
+.tcard-acts { position: absolute; top: 6px; right: 6px; display: inline-flex; gap: 2px; padding: 2px; border-radius: 999px;
+  background: var(--surface); opacity: 0; pointer-events: none; transition: opacity .15s; z-index: 2; }
+.tcard:hover .tcard-acts, .tcard:focus-within .tcard-acts { opacity: 1; pointer-events: auto; box-shadow: 0 0 0 1px var(--border); }
+.tcard-acts .card-dup, .tcard-acts .card-del { margin-left: 0; height: 24px; }
+@media (hover: none), (max-width: 720px) {
+  /* Touch: always visible, still in the corner; the pill row leaves room so nothing wraps onto its own line. */
+  .tcard-acts { opacity: 1; pointer-events: auto; background: none; top: 7px; right: 6px; padding: 0; }
+  .tcard:hover .tcard-acts, .tcard:focus-within .tcard-acts { box-shadow: none; }
+  .tcard-top { padding-right: 56px; }
+}
+/* Status and people share one row, the date and counts a quiet line below. */
+.tcard-foot { gap: 8px; padding-top: 7px; margin-top: 1px; border-top: 1px solid var(--border); }
+.tcard-foot .st-pick { height: 24px; gap: 4px; padding: 0 6px 0 3px; font-size: 11.5px; flex: none; }
+.tcard-foot .st-pick .st-ic { width: 18px; height: 18px; }
+.tcard-foot .st-pick .st-ic svg { width: 13px; height: 13px; }
+.tcard-foot .st-pick > svg:last-child { width: 12px; height: 12px; }
+.tcard-foot > .pill { font-size: 11.5px; padding: 2px 8px; flex: none; }
+.tcard-who { display: inline-flex; align-items: center; gap: 4px; min-width: 0; margin-left: auto; font-size: 12px; font-weight: 500; color: var(--text-2); }
+.tcard-who .avatar.sm { width: 18px; height: 18px; font-size: 9px; flex: none; }
+.tcard-who .who-n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.tcard-who .who-sep { display: inline-flex; color: var(--text-3); flex: none; margin: 0 1px; }
+.tcard-who .av-stack .avatar + .avatar { margin-left: -5px; }
+.tcard-when { margin-top: -1px; font-size: 11.5px; gap: 4px; }
+.tcard-when.is-done { font-weight: 550; }
+.tcard-when .foot-icons { gap: 8px; }
+.tcard-when .foot-icons .rem-count, .tcard-when .foot-icons .remark-count { font-size: 11.5px; }
+.tcard .blocker { margin: 0; }
