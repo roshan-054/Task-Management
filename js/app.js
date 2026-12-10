@@ -3770,57 +3770,121 @@ function mountReminders(box, { task, getDue, live = false, assigneeId = null, ne
   return { redraw: draw, save };
 }
 
-// Friendly time picker: quick picks plus hour / minute / AM-PM buttons.
+// Read a typed time: "2", "230", "2:30", "230p", "2:30 pm", "14:30", "1430", "9a", "noon".
+// A bare 1–6 (no AM/PM) means afternoon, since that's when work tasks fall.
+function parseTimeText(s) {
+  s = String(s || '').trim().toLowerCase().replace(/[\s.]/g, '');
+  if (!s) return null;
+  if (s === 'noon') return { h: 12, m: 0 };
+  if (s === 'midnight') return { h: 0, m: 0 };
+  const mt = /^(\d{1,2})(?::?(\d{2}))?(a|am|p|pm)?$/.exec(s);
+  if (!mt) return null;
+  let h = +mt[1]; const m = mt[2] ? +mt[2] : 0, ap = mt[3];
+  if (m > 59) return null;
+  if (ap) { if (h < 1 || h > 12) return null; h = h % 12 + (ap[0] === 'p' ? 12 : 0); }
+  else if (h > 23) return null;
+  else if (mt[1].length === 1 && h >= 1 && h <= 6) h += 12;
+  return { h, m };
+}
+
+// Time picker: type a time into the field, or pick from a 15-minute list.
 // Writes "HH:MM" (24h) into the hidden input and fires "change".
 function mountTimePicker(box, input) {
-  let open = false;
+  const pad = (n) => String(n).padStart(2, '0');
+  const hhmm = (t) => `${pad(t.h)}:${pad(t.m)}`;
   const parse = () => { const m = /^(\d\d):(\d\d)$/.exec(input.value || ''); return m ? { h: +m[1], m: +m[2] } : null; };
-  const set = (h, m) => { input.value = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`; input.dispatchEvent(new Event('change')); };
-  const QUICK = [[9, 0], [10, 0], [12, 0], [14, 0], [16, 0], [18, 0]];
-  let anim = false;
-  const draw = () => {
-    const v = parse();
-    const h12 = v ? (v.h % 12 || 12) : null, pm = v ? v.h >= 12 : (new Date().getHours() >= 12), min = v ? v.m : null;
-    box.innerHTML = `<div class="tp">
-      <button type="button" class="tp-btn ${v ? 'set' : ''}" aria-expanded="${open}" aria-haspopup="dialog">${icon.clock(16)}<span>${v ? esc(fmtTime(input.value)) : 'Add a time'}</span>${v ? `<span class="tp-x" data-tp-clear role="button" aria-label="Clear time" title="Clear time">${icon.x(13)}</span>` : ''}</button>
-      ${open ? `<div class="tp-pop ${anim ? 'anim' : ''}" role="dialog" aria-label="Pick a time" tabindex="-1">
-        <div class="tp-sec">Quick pick</div>
-        <div class="tp-quick">
-          <button type="button" data-in="30">In 30 min</button><button type="button" data-in="60">In 1 hour</button>
-          ${QUICK.map(([h, m]) => `<button type="button" data-q="${h}:${m}" class="${v && v.h === h && v.m === m ? 'on' : ''}">${esc(fmtTime(`${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`))}</button>`).join('')}
-        </div>
-        <div class="tp-cols">
-          <div><div class="tp-sec">Hour</div><div class="tp-grid">${[12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((h) => `<button type="button" data-h="${h}" class="${h === h12 ? 'on' : ''}">${h}</button>`).join('')}</div></div>
-          <div><div class="tp-sec">Minute</div><div class="tp-grid">${[0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55].map((m) => `<button type="button" data-m="${m}" class="${m === min ? 'on' : ''}">:${String(m).padStart(2, '0')}</button>`).join('')}</div></div>
-          <div><div class="tp-sec">&nbsp;</div><div class="tp-ampm"><button type="button" data-ap="am" class="${v && !pm ? 'on' : ''}">AM</button><button type="button" data-ap="pm" class="${v && pm ? 'on' : ''}">PM</button></div></div>
-        </div>
-        <div class="tp-foot"><span class="small muted">${v ? 'Due at ' + esc(fmtTime(input.value)) : 'Pick an hour to start'}</span><button type="button" class="btn primary sm" data-tp-done>Done</button></div>
-      </div>` : ''}
-    </div>`;
-    const cur = () => parse() || { h: pm ? 12 : 9, m: 0 };
-    $('.tp-btn', box).addEventListener('click', (e) => {
-      if (e.target.closest('[data-tp-clear]')) { input.value = ''; input.dispatchEvent(new Event('change')); open = false; draw(); return; }
-      open = !open; anim = open; draw(); anim = false;
-    });
-    $$('[data-in]', box).forEach((b) => b.addEventListener('click', () => {
-      const d = new Date(Date.now() + Number(b.dataset.in) * 60e3);
-      let m = Math.ceil(d.getMinutes() / 5) * 5, h = d.getHours(); if (m === 60) { m = 0; h = (h + 1) % 24; }
-      set(h, m); open = false; draw();
-    }));
-    $$('[data-q]', box).forEach((b) => b.addEventListener('click', () => { const [h, m] = b.dataset.q.split(':').map(Number); set(h, m); open = false; draw(); }));
-    $$('[data-h]', box).forEach((b) => b.addEventListener('click', () => {
-      const c = cur(); const isPm = parse() ? c.h >= 12 : pm; const h = Number(b.dataset.h) % 12 + (isPm ? 12 : 0);
-      set(h, c.m); draw();
-    }));
-    $$('[data-m]', box).forEach((b) => b.addEventListener('click', () => { const c = cur(); set(c.h, Number(b.dataset.m)); draw(); }));
-    $$('[data-ap]', box).forEach((b) => b.addEventListener('click', () => { const c = cur(); const h = c.h % 12 + (b.dataset.ap === 'pm' ? 12 : 0); set(h, c.m); draw(); }));
-    $('[data-tp-done]', box)?.addEventListener('click', () => { open = false; draw(); $('.tp-btn', box).focus(); });
-    if (open && !box.contains(document.activeElement)) $('.tp-pop', box).focus({ preventScroll: true });
+  const set = (t) => { input.value = t ? hhmm(t) : ''; input.dispatchEvent(new Event('change')); };
+  const STEPS = Array.from({ length: 96 }, (_, i) => ({ h: (i / 4) | 0, m: (i % 4) * 15 }));
+  let open = false, active = null; // active = highlighted time in the list
+
+  box.innerHTML = `<div class="tp">
+    <div class="tp-btn">${icon.clock(16)}<input class="tp-in" type="text" inputmode="text" autocomplete="off" spellcheck="false" placeholder="Add a time" aria-label="Time" role="combobox" aria-expanded="false" aria-autocomplete="list"><button type="button" class="tp-x" data-tp-clear aria-label="Clear time" title="Clear time">${icon.x(13)}</button></div>
+  </div>`;
+  const wrap = $('.tp', box), btn = $('.tp-btn', box), tin = $('.tp-in', box), clr = $('[data-tp-clear]', box);
+  const showValue = () => { const v = parse(); tin.value = v ? fmtTime(hhmm(v)) : ''; btn.classList.toggle('set', !!v); clr.hidden = !v; };
+
+  const rows = () => {
+    const list = STEPS.slice(), a = active;
+    if (a && a.m % 15) list.splice(list.findIndex((t) => t.h * 60 + t.m > a.h * 60 + a.m), 0, a);
+    return list;
   };
-  input.addEventListener('change', () => { if (!box.contains(document.activeElement) || !open) draw(); });
-  document.addEventListener('mousedown', (e) => { if (open && box.isConnected && !box.contains(e.target)) { open = false; draw(); } });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && open && box.isConnected) { e.stopImmediatePropagation(); e.preventDefault(); open = false; draw(); $('.tp-btn', box).focus(); } }, true);
-  draw();
+  const drawList = (scroll) => {
+    const pop = $('.tp-pop', wrap); if (!pop) return;
+    const cur = parse(), a = active;
+    $('.tp-list', pop).innerHTML = rows().map((t) => {
+      const on = cur && cur.h === t.h && cur.m === t.m, act = a && a.h === t.h && a.m === t.m;
+      return `<div class="tp-row ${on ? 'on' : ''} ${act ? 'act' : ''}" role="option" aria-selected="${on}" data-t="${hhmm(t)}"><span>${esc(fmtTime(hhmm(t)))}</span>${on ? icon.check(14) : ''}</div>`;
+    }).join('');
+    if (scroll) {
+      const el = $('.tp-row.act', pop) || $('.tp-row.on', pop);
+      const list = $('.tp-list', pop);
+      if (el) list.scrollTop = el.offsetTop - list.clientHeight / 2 + el.offsetHeight / 2;
+    }
+  };
+  const near = () => { const d = new Date(); let mins = Math.ceil((d.getHours() * 60 + d.getMinutes()) / 15) * 15 % 1440; return { h: (mins / 60) | 0, m: mins % 60 }; };
+  const openPop = () => {
+    if (open) return; open = true;
+    active = parse() || near();
+    tin.setAttribute('aria-expanded', 'true');
+    wrap.insertAdjacentHTML('beforeend', `<div class="tp-pop anim" role="listbox" aria-label="Pick a time">
+      <div class="tp-quick"><button type="button" data-in="30">In 30 min</button><button type="button" data-in="60">In 1 hour</button><button type="button" data-q="18:00">End of day</button></div>
+      <div class="tp-hint">Or type any time, like 9a, 230p or 14:30</div>
+      <div class="tp-list"></div>
+    </div>`);
+    const pop = $('.tp-pop', wrap);
+    pop.addEventListener('mousedown', (e) => e.preventDefault()); // keep focus in the field
+    pop.addEventListener('click', (e) => {
+      const q = e.target.closest('[data-in],[data-q],[data-t]'); if (!q) return;
+      let t;
+      if (q.dataset.in) {
+        const d = new Date(Date.now() + Number(q.dataset.in) * 60e3);
+        let m = Math.ceil(d.getMinutes() / 5) * 5, h = d.getHours(); if (m === 60) { m = 0; h = (h + 1) % 24; }
+        t = { h, m };
+      } else { const [h, m] = (q.dataset.q || q.dataset.t).split(':').map(Number); t = { h, m }; }
+      set(t); closePop(); showValue();
+    });
+    drawList(true);
+    requestAnimationFrame(() => pop.isConnected && pop.scrollIntoView({ block: 'nearest' }));
+  };
+  const closePop = () => { open = false; active = null; tin.setAttribute('aria-expanded', 'false'); $('.tp-pop', wrap)?.remove(); };
+  const commitTyped = () => {
+    const txt = tin.value.trim();
+    if (!txt) { if (parse()) set(null); }
+    else { const t = parseTimeText(txt); if (t) set(t); }
+    showValue();
+  };
+
+  let selOnUp = false;
+  tin.addEventListener('focus', () => { openPop(); tin.select(); selOnUp = true; });
+  tin.addEventListener('mouseup', (e) => { if (selOnUp) { e.preventDefault(); selOnUp = false; } });
+  tin.addEventListener('click', () => openPop());
+  tin.addEventListener('input', () => {
+    selOnUp = false; openPop();
+    const t = parseTimeText(tin.value);
+    if (t) { active = t; drawList(true); }
+  });
+  tin.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const typed = parseTimeText(tin.value);
+      if (typed || !tin.value.trim()) commitTyped(); else if (active) { set(active); showValue(); }
+      closePop();
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault(); openPop();
+      const list = rows(); let i = active ? list.findIndex((t) => t.h === active.h && t.m === active.m) : -1;
+      i = Math.max(0, Math.min(list.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)));
+      active = list[i]; tin.value = fmtTime(hhmm(active)); drawList(true);
+    } else if (e.key === 'Tab') { commitTyped(); closePop(); }
+  });
+  tin.addEventListener('blur', () => { if (open) { commitTyped(); closePop(); } });
+  clr.addEventListener('mousedown', (e) => e.preventDefault());
+  clr.addEventListener('click', () => { set(null); closePop(); showValue(); });
+  btn.addEventListener('mousedown', (e) => { if (e.target === btn || e.target.closest('svg') && !e.target.closest('.tp-x')) { e.preventDefault(); tin.focus(); } });
+  input.addEventListener('change', () => { if (document.activeElement !== tin) showValue(); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && open && box.isConnected) { e.stopImmediatePropagation(); e.preventDefault(); closePop(); showValue(); tin.select(); }
+  }, true);
+  showValue();
 }
 
 let reminderTimer = null;
