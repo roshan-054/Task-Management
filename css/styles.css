@@ -1881,3 +1881,17 @@ a.dept-title:hover h3 { text-decoration: underline; text-underline-offset: 3px; 
 }
 @media (max-width: 640px) { .dept-tiles .card:last-child { grid-column: span 2; } }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* Duplicate task: quiet icon on cards and list rows, shown on hover */
+.card-dup { margin-left: auto; display: inline-flex; align-items: center; justify-content: center; height: 24px; width: 26px; padding: 0; border: 0; border-radius: 999px;
+  background: transparent; color: var(--text-3); cursor: pointer; opacity: 0; transition: opacity .15s, background .15s, color .15s; }
+.card-dup + .card-del { margin-left: 0; }
+.tcard:hover .card-dup, .tcard:focus-within .card-dup, .card-dup:focus-visible { opacity: 1; }
+.card-dup:hover { background: var(--surface-2); color: var(--text); }
+.card-dup:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--accent-soft, var(--surface-2)); }
+.lv td.lv-title { position: relative; padding-right: 40px; }
+.lv-dup { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px; border: 0; border-radius: 8px; background: transparent; color: var(--text-3); cursor: pointer; opacity: 0; transition: opacity .15s, background .15s, color .15s; }
+.lv-row:hover .lv-dup, .lv-row:focus-within .lv-dup, .lv-dup:focus-visible { opacity: 1; }
+.lv-dup:hover { background: var(--surface); color: var(--text); }
+@media (hover: none), (max-width: 720px) { .card-dup { opacity: 1; } .lv-dup { opacity: .7; } }
