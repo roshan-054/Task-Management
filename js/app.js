@@ -1096,6 +1096,7 @@ function renderTaskView() {
       changeStatus(id, col.dataset.col);
     });
   });
+  $$('[data-dup]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); duplicateTask(byId(state.tasks, b.dataset.dup)); }));
   $$('[data-card-del]').forEach((b) => {
     b.addEventListener('click', async (e) => {
       e.stopPropagation();
@@ -1242,6 +1243,7 @@ function taskCard(t, i = 0) {
       ${isMeeting(t) ? `<span class="meet-chip" title="Meeting">${icon.people(12)}Meeting</span>` : ''}
       ${t.repeat && REPEATS[t.repeat] ? `<span class="rep-chip" title="Repeats ${esc(repeatLong(t).toLowerCase())}">${icon.repeat(12)}${esc(repeatShort(t))}</span>` : ''}
       ${locked ? `<span class="lock" title="${isMeeting(t) ? `Only ${esc(creator.full_name)} can change this meeting or mark it complete. You can add remarks.` : 'Assigned by someone else. You can update the status only.'}">${icon.lock(13)}</span>` : ''}
+      <button type="button" class="card-dup" data-dup="${esc(t.id)}" aria-label="Duplicate task" title="Duplicate">${icon.copy(14)}</button>
       ${canEditTask(t) ? `<button type="button" class="card-del" data-card-del="${esc(t.id)}" aria-label="Delete task" title="Delete task">${icon.trash(14)}</button>` : ''}
     </div>
     <h3 class="tcard-title">${esc(t.title)}</h3>
@@ -1277,7 +1279,7 @@ function taskTable(list, whoKey) {
       const rc = remarksFor(t.id).length, blocked = openBlockers(t.id).length;
       return `<tr class="lv-row ${t.status === 'completed' ? 'done' : ''}" data-id="${esc(t.id)}" tabindex="0">
         <td class="lv-n">${i + 1}</td>
-        <td class="lv-title"><span class="lv-t">${esc(t.title)}</span>
+        <td class="lv-title"><span class="lv-t">${esc(t.title)}</span><button type="button" class="lv-dup" data-dup="${esc(t.id)}" aria-label="Duplicate task" title="Duplicate">${icon.copy(14)}</button>
           <span class="lv-sub">${isMeeting(t) ? `<span class="meet-chip">${icon.people(12)}Meeting</span>` : ''}<span class="lv-m pill tone-${p.tone}">${p.label}</span>${pl ? `<span class="lv-m lv-mp">${icon.tag(12)}${esc(pl.name)}</span>` : ''}${t.due_date ? `<span class="lv-m ${overdue ? 'is-over' : ''}">${icon.cal(12)}${esc(short(t.due_date))}</span>` : ''}${blocked ? `<span class="lv-flag" title="Blocked">${icon.alert(12)} Blocked</span>` : ''}${rc ? `<span class="lv-rc" title="${rc} remark${rc === 1 ? '' : 's'}">${icon.chat(12)} ${rc}</span>` : ''}${t.repeat && REPEAT_SHORT[t.repeat] ? `<span class="lv-rc" title="Repeats ${esc(repeatLong(t).toLowerCase())}">${icon.repeat(12)}</span>` : ''}</span></td>
         <td class="lv-plat">${pl ? `<span class="plat-chip">${icon.tag(12)}${esc(pl.name)}</span>` : '<span class="muted">—</span>'}</td>
         <td class="lv-pr"><span class="pill tone-${p.tone}">${p.label}</span></td>
@@ -1464,7 +1466,9 @@ function openTask(t) {
       ${canStatus ? `<div class="field"><label>Work status</label>
         <div class="status-picker">${STATUSES.map((s) => `<button type="button" class="tone-${s.tone} ${s.id === t.status ? 'active' : ''}" data-set="${s.id}" style="background:${s.id === t.status ? '' : 'var(--surface)'}">${statusIcon[s.id](22)}${s.label}</button>`).join('')}</div></div>`
         : `<div class="detail"><div class="k">Status</div><div class="v"><span class="pill dot tone-${statusOf(t.status).tone}">${statusOf(t.status).label}</span></div></div>`}
+      <button type="button" class="btn ghost sm" data-dup-open style="justify-self:start">${icon.copy(14)} Duplicate as a new task</button>
     </div>`, (ov) => {
+    $('[data-dup-open]', ov).addEventListener('click', () => duplicateTask(t));
     loadHistory(t, ov);
     renderRemarks(t, ov);
     bindTodoButton(t, ov);
@@ -1532,9 +1536,33 @@ function readTaskDraft() {
 function writeTaskDraft(d) { try { if (d) localStorage.setItem(draftKey(), JSON.stringify(d)); else localStorage.removeItem(draftKey()); } catch {} }
 const draftHasContent = (d) => !!(d && ((d.title || '').trim() || (d.description || '').trim() || (d.links || []).some((l) => (l.url || l.label || '').trim()) || (d.attendees || []).length));
 
-function openTaskEditor(t = null, prefill = {}) {
+// Duplicate: open a New task form filled in from an existing task, ready to tweak and create.
+// Status starts over; remarks, history and reminders are not copied.
+function duplicateTask(t) {
+  if (!t) return;
+  const meeting = isMeeting(t) && canCreateMeeting();
+  const copy = {
+    title: ('Copy of ' + t.title.replace(/^(Copy of )+/i, '')).slice(0, 200),
+    description: t.description || '',
+    priority: t.priority || 'medium',
+    status: 'not_started',
+    due_date: t.due_date || '',
+    due_time: t.due_time || '',
+    repeat: t.repeat || '',
+    links: (t.links || []).map((l) => ({ label: l.label || '', url: l.url || '' })),
+    platform_id: t.platform_id || null,
+    assigned_to: !isManager() ? state.me.id : isMeeting(t) ? '' : (t.assigned_to || ''),
+    task_type: meeting ? 'meeting' : 'task',
+    attendees: meeting ? (t.attendees || []).filter((id) => id !== state.me.id) : [],
+  };
+  if (Array.isArray(t.repeat_days)) copy.repeat_days = [...t.repeat_days];
+  openTaskEditor(null, copy, { duplicate: true });
+}
+
+function openTaskEditor(t = null, prefill = {}, opts = {}) {
   const editing = !!t;
-  const draft = editing ? null : readTaskDraft();
+  const dup = !editing && !!opts.duplicate;
+  const draft = editing || dup ? null : readTaskDraft();
   const restored = draftHasContent(draft);
   const blank = { title: '', description: '', priority: 'medium', status: 'not_started', due_date: '', links: [], platform_id: null, assigned_to: isManager() ? '' : state.me.id, task_type: 'task', attendees: [] };
   if (restored && draft.task_type === 'meeting' && !canCreateMeeting()) draft.task_type = 'task';
@@ -1546,9 +1574,11 @@ function openTaskEditor(t = null, prefill = {}) {
   let kind = isMeeting(data) ? 'meeting' : 'task';
   const showType = isMeeting(data) || canCreateMeeting();
   const attendees = new Set(data.attendees || []);
-  openSheet(`${sheetHead(editing ? (kind === 'meeting' ? 'Edit meeting' : 'Edit task') : (kind === 'meeting' ? 'New meeting' : 'New task'))}
+  const newHead = (m) => dup ? (m ? 'Duplicate meeting' : 'Duplicate task') : (m ? 'New meeting' : 'New task');
+  openSheet(`${sheetHead(editing ? (kind === 'meeting' ? 'Edit meeting' : 'Edit task') : newHead(kind === 'meeting'))}
     <form id="task-form" novalidate><div class="sheet-body">
       ${editing ? taskSummary(t) : ''}
+      ${dup ? `<div class="draft-note">${icon.copy(15)}<span>Copied from another task. Change anything you need, then create it.</span></div>` : ''}
       ${restored ? `<div class="draft-note" id="draft-note">${icon.clock(15)}<span>Picked up where you left off${draft.saved_at ? ` · saved ${esc(fmtDateTime(draft.saved_at))}` : ''}</span><button type="button" class="draft-discard" id="draft-discard">Start fresh</button></div>` : ''}
       ${showType ? `<div class="field"><label id="t-kind-l">Type</label>
         <div class="segmented kind-seg" role="radiogroup" aria-labelledby="t-kind-l">
@@ -1592,8 +1622,9 @@ function openTaskEditor(t = null, prefill = {}) {
     </div>
     <div class="sheet-foot">
       ${editing ? `<button type="button" class="btn danger left" id="t-delete">${icon.trash(16)} Delete</button>` : ''}
-      ${editing ? '' : `<span class="draft-status left" id="draft-status" aria-live="polite">${restored ? 'Draft saved' : ''}</span>`}
-      <button type="button" class="btn" ${editing ? 'data-close' : 'data-cancel-draft'}>Cancel</button>
+      ${editing ? `<button type="button" class="btn ghost" id="t-dup">${icon.copy(16)} Duplicate</button>` : ''}
+      ${editing || dup ? '' : `<span class="draft-status left" id="draft-status" aria-live="polite">${restored ? 'Draft saved' : ''}</span>`}
+      <button type="button" class="btn" ${editing || dup ? 'data-close' : 'data-cancel-draft'}>Cancel</button>
       <button type="submit" class="btn primary" id="t-submit">${editing ? 'Save changes' : kind === 'meeting' ? 'Create meeting' : 'Create task'}</button>
     </div></form>`, (ov) => {
     if (editing) { loadHistory(t, ov); renderRemarks(t, ov); bindTodoButton(t, ov); }
@@ -1604,7 +1635,7 @@ function openTaskEditor(t = null, prefill = {}) {
     let draftOn = false;
     let draftTimer = 0;
     const saveDraft = () => {
-      if (editing || !draftOn) return;
+      if (editing || dup || !draftOn) return;
       clearTimeout(draftTimer);
       draftTimer = setTimeout(() => {
         if (!draftOn) return;
@@ -1669,7 +1700,7 @@ function openTaskEditor(t = null, prefill = {}) {
       $('#assignee-field', ov).style.display = m ? 'none' : '';
       $('#t-due-l', ov).textContent = m ? 'Meeting date' : 'Due date';
       $('#t-title', ov).placeholder = m ? 'What is the meeting about?' : 'What needs to be done?';
-      if (!editing) { $('#t-submit', ov).textContent = m ? 'Create meeting' : 'Create task'; $('.sheet-head h2', ov).textContent = m ? 'New meeting' : 'New task'; }
+      if (!editing) { $('#t-submit', ov).textContent = m ? 'Create meeting' : 'Create task'; $('.sheet-head h2', ov).textContent = newHead(m); }
       $$('[data-kind]', ov).forEach((b) => { const on = b.dataset.kind === kind; b.classList.toggle('active', on); b.setAttribute('aria-checked', String(on)); });
       drawPeople(); renderPlat(); rem?.redraw();
     };
@@ -1733,7 +1764,8 @@ function openTaskEditor(t = null, prefill = {}) {
     const bindRm = () => $$('[data-rm]', linksEl).forEach((b) => { b.onclick = () => { b.closest('.link-row').remove(); saveDraft(); }; });
     bindRm();
     $('#add-link', ov).addEventListener('click', () => { linksEl.insertAdjacentHTML('beforeend', linkRow()); bindRm(); $$('[data-l="label"]', linksEl).pop().focus(); });
-    if (!editing) {
+    $('#t-dup', ov)?.addEventListener('click', () => duplicateTask(t));
+    if (!editing && !dup) {
       ['input', 'change'].forEach((ev) => $('#task-form', ov).addEventListener(ev, saveDraft));
       $$('[data-kind], .st-opt', ov).forEach((b) => b.addEventListener('click', saveDraft));
       // Closing by outside click, Esc or the X keeps the draft. Cancel throws it away, with an Undo.
@@ -1832,7 +1864,7 @@ function openTaskEditor(t = null, prefill = {}) {
           toast(kind === 'meeting' ? 'Meeting updated' : 'Task updated', '', 'blue', icon.check);
         } else {
           const n = await store.createTask(payload);
-          clearTimeout(draftTimer); draftOn = false; writeTaskDraft(null);
+          clearTimeout(draftTimer); draftOn = false; if (!dup) writeTaskDraft(null);
           if (!byId(state.tasks, n.id)) state.tasks.unshift(n);
           await rem.save(n);
           const a = person(n.assigned_to);
@@ -1841,7 +1873,7 @@ function openTaskEditor(t = null, prefill = {}) {
           if (n.assigned_to !== state.me.id && location.hash === '#/tasks') { location.hash = '#/assigned'; closeSheet(); return; }
         }
         closeSheet(); route();
-      } catch (ex) { err.textContent = ex.message; btn.disabled = false; creating = false; if (!editing) ov._onDismiss = () => autoCreate(); }
+      } catch (ex) { err.textContent = ex.message; btn.disabled = false; creating = false; if (!editing && !dup) ov._onDismiss = () => autoCreate(); }
     });
   });
 }
