@@ -952,38 +952,40 @@ body { font-size: 14px; letter-spacing: 0; line-height: 1.43; }
   .mobile-tabs button.active { color: var(--text); font-weight: 650; }
 }
 
-/* ---- time picker ---- */
+/* ---- time picker: type a time, or pick from a 15-minute list ---- */
 .tp { position: relative; }
-.tp-btn { width: 100%; display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 10px 0 12px; border-radius: 8px; border: 1px solid var(--input-border);
-  background: var(--surface); color: var(--text-2); cursor: pointer; text-align: left; font-size: 14px; transition: border-color .15s, box-shadow .15s; }
-.tp-btn svg { color: var(--text-2); }
-.tp-btn.set { color: var(--text); font-weight: 600; }
-.tp-btn span:first-of-type { flex: 1; }
+.tp-btn { width: 100%; display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 6px 0 12px; border-radius: 8px; border: 1px solid var(--input-border);
+  background: var(--surface); color: var(--text-2); cursor: text; font-size: 14px; transition: border-color .15s, box-shadow .15s; box-sizing: border-box; }
+.tp-btn svg { color: var(--text-2); flex: none; }
+.tp-in { flex: 1; min-width: 0; height: 100%; border: 0 !important; background: none !important; box-shadow: none !important; outline: none; padding: 0 !important;
+  font: inherit; color: var(--text); font-variant-numeric: tabular-nums; }
+.tp-in::placeholder { color: var(--text-2); }
+.tp-btn.set .tp-in { font-weight: 600; }
 .tp-btn:hover { border-color: var(--text-2); }
-.tp-btn[aria-expanded="true"], .tp-btn:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); outline: none; }
+.tp-btn:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .tp-btn.flash { animation: tp-flash .7s ease 2; }
 @keyframes tp-flash { 50% { box-shadow: 0 0 0 4px var(--accent-soft); border-color: var(--accent); } }
-.tp-x { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; color: var(--text-3); }
+.tp-x { display: inline-grid; place-items: center; flex: none; width: 24px; height: 24px; padding: 0; border: 0; background: none; border-radius: 6px; color: var(--text-3); cursor: pointer; }
+.tp-x[hidden] { display: none; }
 .tp-x:hover { background: var(--surface-2); color: var(--text); }
-.tp-pop { position: absolute; left: 0; top: calc(100% + 6px); z-index: 20; width: 340px; max-width: calc(100vw - 48px); padding: 12px;
-  background: var(--surface); border-radius: 12px; box-shadow: var(--shadow-lg); transform-origin: top left; }
+.tp-pop { position: absolute; left: 0; top: calc(100% + 6px); z-index: 20; scroll-margin-bottom: 84px; width: 300px; max-width: calc(100vw - 48px); padding: 10px;
+  background: var(--surface); border-radius: 12px; box-shadow: var(--shadow-lg); transform-origin: top left; box-sizing: border-box; }
 .tp-pop.anim { animation: pop .2s var(--ease) both; }
-.tp-sec { font-size: 11.5px; font-weight: 650; color: var(--text-2); margin: 0 0 6px; }
-.tp-quick { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
-.tp-quick button, .tp-grid button, .tp-ampm button { border: 0; cursor: pointer; font: inherit; font-size: 13px; font-weight: 550; color: var(--text);
-  background: var(--surface-2); border-radius: 8px; transition: background .12s, color .12s, transform .12s; font-variant-numeric: tabular-nums; }
-.tp-quick button { padding: 5px 10px; }
-.tp-quick button:first-child, .tp-quick button:nth-child(2) { background: var(--accent-soft); color: var(--accent); }
-.tp-cols { display: grid; grid-template-columns: 1fr 1fr auto; gap: 12px; }
-.tp-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
-.tp-grid button { height: 32px; }
-.tp-ampm { display: grid; gap: 4px; }
-.tp-ampm button { height: 32px; padding: 0 12px; }
-.tp-quick button:hover, .tp-grid button:hover, .tp-ampm button:hover { background: var(--surface-3); }
-:root:not([data-theme="dark"]) .tp-quick button:hover, :root:not([data-theme="dark"]) .tp-grid button:hover, :root:not([data-theme="dark"]) .tp-ampm button:hover { background: #e3e3e3; }
-.tp-quick button:active, .tp-grid button:active, .tp-ampm button:active { transform: scale(.94); }
-.tp-quick button.on, .tp-grid button.on, .tp-ampm button.on { background: var(--text) !important; color: var(--surface) !important; }
-.tp-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+.tp-quick { display: flex; flex-wrap: wrap; gap: 6px; }
+.tp-quick button { border: 0; cursor: pointer; font: inherit; font-size: 12.5px; font-weight: 550; padding: 5px 10px; border-radius: 999px;
+  background: var(--surface-2); color: var(--text); transition: background .12s, transform .12s; }
+.tp-quick button[data-in] { background: var(--accent-soft); color: var(--accent); }
+.tp-quick button:hover { filter: brightness(.96); }
+[data-theme="dark"] .tp-quick button:hover { filter: brightness(1.2); }
+.tp-quick button:active { transform: scale(.95); }
+.tp-hint { font-size: 11.5px; color: var(--text-2); margin: 8px 2px 6px; }
+.tp-list { max-height: 232px; overflow-y: auto; overscroll-behavior: contain; margin: 0 -4px; padding: 4px; border-top: 1px solid var(--border); position: relative; }
+.tp-row { display: flex; justify-content: space-between; align-items: center; height: 33px; padding: 0 10px; border-radius: 7px; cursor: pointer;
+  font-size: 14px; color: var(--text); font-variant-numeric: tabular-nums; }
+.tp-row.act { background: var(--surface-2); }
+@media (hover: hover) { .tp-row:hover { background: var(--surface-2); } }
+.tp-row.on { background: var(--accent); color: #fff; font-weight: 600; }
+.tp-row svg { color: #fff; }
 
 /* ---- to-do cards ---- */
 .todo-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
@@ -1488,6 +1490,7 @@ body.has-inline-new #new-task { display: none; }
 #task-form .ts-meta { font-size: 11px; }
 #task-form .sheet-foot .btn { padding: 7px 14px; font-size: 13px; }
 #task-form .tp-btn { height: 32px; font-size: 13.5px; }
+#task-form .tp-row { height: 31px; font-size: 13.5px; }
 #task-form .field .small { font-size: 11.5px; }
 
 /* ---------- v25: narrower task editor, paired fields ---------- */
