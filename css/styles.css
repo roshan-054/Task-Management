@@ -1881,3 +1881,12 @@ a.dept-title:hover h3 { text-decoration: underline; text-underline-offset: 3px; 
 }
 @media (max-width: 640px) { .dept-tiles .card:last-child { grid-column: span 2; } }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* Weekly repeat: pick the weekday(s) */
+.day-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.day-chip { min-width: 48px; height: 32px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--border-strong);
+  background: var(--surface); color: var(--text); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; transition: all .15s; }
+.day-chip:hover:not(:disabled) { border-color: var(--orange); }
+.day-chip.on { background: var(--orange); border-color: var(--orange); color: #fff; }
+.day-chip:disabled { opacity: .45; cursor: not-allowed; }
+@media (max-width: 600px) { .day-chips { gap: 4px; } .day-chip { flex: 1 1 0; min-width: 0; padding: 0 4px; } }
