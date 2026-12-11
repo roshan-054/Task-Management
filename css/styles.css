@@ -1739,8 +1739,11 @@ body.is-dragging .tcard:hover::before { width: 4px; }
 .dept-section-head p { margin: 2px 0 0; }
 .dept-new { display: flex; gap: 8px; flex: 0 1 380px; }
 .dept-new .input { flex: 1; min-width: 0; height: 36px; padding: 0 12px; }
-.dept-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 16px; align-items: start; }
-.dept-card { display: flex; flex-direction: column; gap: 14px; padding: 18px; position: relative; overflow: hidden; }
+.dept-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr)); gap: 16px; align-items: stretch; }
+.dept-card { display: flex; flex-direction: column; gap: 14px; padding: 18px; position: relative; overflow: hidden; height: 100%; }
+/* Every card in a row is the same height: the teams list takes the slack so the add-team box and footer line up at the bottom. */
+.dept-card > .dept-teams { flex: 1 1 auto; }
+@media (min-width: 641px) { .dept-grid { grid-auto-rows: 1fr; } }
 .dept-card::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 3px; background: var(--t, var(--accent)); opacity: .55; }
 .card + .dept-card { margin-top: 0; }
 .dept-head { display: flex; align-items: center; gap: 12px; }
@@ -1768,13 +1771,15 @@ a.dept-title:hover h3 { text-decoration: underline; text-underline-offset: 3px; 
 .dept-card .icon-btn.danger:hover { color: var(--red); }
 .dept-leads { display: flex; align-items: center; gap: 8px; min-height: 22px; }
 .dept-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
-.dept-stats > div { display: flex; flex-direction: column; gap: 1px; padding: 9px 12px; }
+.dept-stats > div { display: flex; flex-direction: column; gap: 1px; padding: 9px 10px; min-width: 0; }
 .dept-stats > div + div { border-left: 1px solid var(--border); }
 .dept-stats b { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.2; }
-.dept-stats span { font-size: 11.5px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dept-stats span { font-size: 11.5px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; letter-spacing: -0.01em; }
 .dept-stats .warn b, .dept-tiles .warn b, .od { color: var(--red); }
 /* status mix bar */
-.dept-progress { display: grid; gap: 6px; }
+.dept-progress { display: grid; gap: 6px; align-content: start; }
+/* Caption always reserves two lines so a card with no tasks keeps the same layout as one with tasks. */
+.dept-progress > .small { min-height: calc(2 * 1.45em); line-height: 1.45; }
 .dept-bar { display: flex; height: 6px; border-radius: 3px; overflow: hidden; background: var(--surface-2); gap: 2px; }
 .dept-bar > span { min-width: 3px; }
 .s-not_started { background: color-mix(in srgb, var(--gray) 55%, transparent); }
