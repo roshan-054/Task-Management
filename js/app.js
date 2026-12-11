@@ -2586,7 +2586,7 @@ function deptPeople(d, live = state.profiles.filter((p) => !p.deleted_at)) {
 const leadsLine = (leads) => leads.length ? `${avatarStack(leads, 3)}<span class="small"><span class="muted">Led by</span> ${esc(namesLine(leads.slice(0, 2)))}${leads.length > 2 ? ` +${leads.length - 2}` : ''}</span>` : '<span class="small muted">No manager in this department yet</span>';
 const statusBar = (w) => {
   const total = w.tasks.length;
-  if (!total) return '<div class="dept-bar empty" title="No tasks yet"></div>';
+  if (!total) return '<div class="dept-bar is-none" title="No tasks yet"></div>';
   return `<div class="dept-bar" role="img" aria-label="${STATUSES.map((s) => `${w.byStatus[s.id]} ${s.label.toLowerCase()}`).join(', ')}">${STATUSES.map((s) => w.byStatus[s.id] ? `<span class="s-${s.id}" style="flex:${w.byStatus[s.id]}" title="${s.label}: ${w.byStatus[s.id]}"></span>` : '').join('')}</div>`;
 };
 const statusLegend = (w) => `<div class="dept-legend">${STATUSES.map((s) => `<span><i class="s-${s.id}"></i>${s.label} <b>${w.byStatus[s.id]}</b></span>`).join('')}</div>`;
@@ -2628,9 +2628,9 @@ function deptSection(live) {
       <div class="dept-leads">${leadsLine(leads)}</div>
       <div class="dept-stats">
         <div><b>${people.length}</b><span>People</span></div>
-        <div><b>${n.open.length}</b><span>Open tasks</span></div>
+        <div title="Open tasks"><b>${n.open.length}</b><span>Open</span></div>
         <div class="${n.overdue.length ? 'warn' : ''}"><b>${n.overdue.length}</b><span>Overdue</span></div>
-        <div><b>${n.done.length}</b><span>Completed</span></div>
+        <div title="Completed tasks"><b>${n.done.length}</b><span>Done</span></div>
       </div>
       <div class="dept-progress">${statusBar(n)}<div class="small muted">${n.rate === null ? 'No tasks yet' : `${pct(n.rate)} done${n.onTime === null ? '' : ` · ${pct(n.onTime)} on time`} · ${n.done30} finished in the last 30 days`}</div></div>
       <div class="dept-teams">
