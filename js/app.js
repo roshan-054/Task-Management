@@ -1146,6 +1146,7 @@ const repeatLong = (t) => { const d = repeatDays(t); return d ? `Every week on $
 const repeatShort = (t) => { const d = repeatDays(t); return d ? `Weekly · ${dayNames(d)}` : REPEAT_SHORT[t.repeat]; };
 // First date on or after `from` (YYYY-MM-DD) that falls on one of the days.
 const nextOnDays = (from, days) => { const d = new Date(from + 'T00:00:00'); for (let i = 0; i < 7 && !days.includes(d.getDay() || 7); i++) d.setDate(d.getDate() + 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const fmtDay = (ymd) => new Date(ymd + 'T00:00:00').toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' });
 const repeatDaysReady = () => store.mode === 'demo' || state.tasks.some((t) => 'repeat_days' in t);
 const repeatReady = () => store.mode === 'demo' || state.tasks.some((t) => 'repeat' in t);
 const STATUS_HINT = { not_started: 'Not picked up yet', in_progress: 'Being worked on', on_hold: 'Paused or blocked', completed: 'Done' };
@@ -1709,7 +1710,7 @@ function openTaskEditor(t = null, prefill = {}, opts = {}) {
       $('#t-title', ov).placeholder = m ? 'What is the meeting about?' : 'What needs to be done?';
       if (!editing) { $('#t-submit', ov).textContent = m ? 'Create meeting' : 'Create task'; $('.sheet-head h2', ov).textContent = newHead(m); }
       $$('[data-kind]', ov).forEach((b) => { const on = b.dataset.kind === kind; b.classList.toggle('active', on); b.setAttribute('aria-checked', String(on)); });
-      drawPeople(); renderPlat(); rem?.redraw();
+      drawPeople(); renderPlat(); rem.redraw();
     };
     $$('[data-kind]', ov).forEach((b) => b.addEventListener('click', () => { kind = b.dataset.kind; applyKind(); }));
     $$('.st-opt', ov).forEach((b) => b.addEventListener('click', () => {
@@ -1728,7 +1729,7 @@ function openTaskEditor(t = null, prefill = {}, opts = {}) {
       const due = $('#t-due', ov).value;
       const off = due && !d.includes(isoDow(due));
       $('#t-repeat-hint', ov).textContent = off
-        ? `This one is due ${WEEKDAYS[isoDow(due) - 1][1]}, then every ${dayNames(d, ' & ')}.`
+        ? `Will be due ${fmtDay(nextOnDays(due, d))}, the next ${dayNames(d, ' or ')}. The next one is created when this is completed.`
         : `Next one is created on the next ${dayNames(d, ' or ')} when this is completed.`;
     };
     // Until a day is picked by hand, the day follows the due date.
@@ -1744,6 +1745,9 @@ function openTaskEditor(t = null, prefill = {}, opts = {}) {
       if (days.has(n)) days.delete(n); else days.add(n);
       daysTouched = true;
       b.classList.toggle('on', days.has(n)); b.setAttribute('aria-pressed', String(days.has(n)));
+      // Move the due date onto a picked day, so a "Tue" repeat is really due on a Tuesday.
+      const due = $('#t-due', ov).value, d = [...days];
+      if (!d.includes(isoDow(due))) { $('#t-due', ov).value = nextOnDays(due && due > localToday() ? due : localToday(), d); rem?.redraw(); }
       repeatHint(); saveDraft();
     }));
     repeatHint();
@@ -1820,6 +1824,8 @@ function openTaskEditor(t = null, prefill = {}, opts = {}) {
       const rd = rp === 'weekly' ? [...days].sort((a, b) => a - b) : null;
       if (rd || repeatDaysReady()) payload.repeat_days = rd;
       if (rp && !payload.due_date) payload.due_date = rd ? nextOnDays(localToday(), rd) : localToday();
+      // A weekly repeat on set days is always due on one of those days.
+      else if (rd && !rd.includes(isoDow(payload.due_date))) payload.due_date = nextOnDays(payload.due_date, rd);
       if (kind === 'meeting' || (meetingsReady() && 'task_type' in data)) { payload.task_type = kind; payload.attendees = kind === 'meeting' ? [...attendees] : []; }
       if (auto && !payload.assigned_to) payload.assigned_to = state.me.id;
       if (!payload.title) return { payload, error: kind === 'meeting' ? 'Give the meeting a title.' : 'Give the task a title.', focus: '#t-title' };
