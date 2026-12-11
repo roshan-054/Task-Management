@@ -1553,12 +1553,21 @@ textarea.textarea { resize: none; overflow-y: hidden; transition: none; }
 .lv td.lv-date.is-over, .lv-m.is-over { color: var(--red); font-weight: 600; }
 .lv-person { display: inline-flex; align-items: center; gap: 7px; }
 .lv .st-pick { transform: scale(0.94); transform-origin: left center; }
+.lv-sort { all: unset; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; border-radius: 6px; margin: -3px -6px; padding: 3px 6px; }
+.lv-sort:hover { color: var(--text); background: var(--surface); }
+.lv-sort:focus-visible { outline: 2px solid var(--accent); }
+.lv-sort.on { color: var(--accent); }
+.lv-arrow { font-size: 11px; opacity: 0; }
+.lv-sort:hover .lv-arrow { opacity: 0.5; }
+.lv-sort.on .lv-arrow { opacity: 1; }
+.lv tr.lv-group td { background: var(--surface-2); padding: 7px 12px; font-size: 13px; }
+.lv-group .lv-gn { color: var(--text-3); font-size: 12px; font-weight: 500; }
 @media (max-width: 1100px) { .lv .lv-plat, .lv .lv-start { display: none; } .lv-m.lv-mp { display: inline-flex !important; } }
 @media (max-width: 720px) {
   .lv thead { display: none; }
   .lv .lv-plat, .lv .lv-pr, .lv .lv-date, .lv .lv-who, .lv .lv-n { display: none; }
   .lv td { border-top: 0; padding: 10px 6px 10px 12px; }
-  .lv-row + .lv-row td { border-top: 1px solid var(--border); }
+  .lv-row + .lv-row td, .lv tr.lv-group td { border-top: 1px solid var(--border); }
   .lv td.lv-title { width: auto; min-width: 0; }
   .lv-m { display: inline-flex !important; }
   .lv td.lv-st { text-align: right; padding-right: 10px; }
