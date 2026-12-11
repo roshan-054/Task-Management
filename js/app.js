@@ -138,12 +138,19 @@ const statusIcon = { not_started: icon.circle, in_progress: icon.play, on_hold: 
 const state = {
   me: null, profiles: [], departments: [], teams: [], tasks: [], notifications: [], invitations: [], remarks: [], platforms: [], reminders: [], remindersReady: false, todos: [], notes: [], personalError: '',
   settings: null,  // admin switches (migration 016); null until the database has them
-  filter: { status: 'active', priority: 'all', platform: 'all', sort: 'due', q: '' },
+  filters: {},  // one set of filters per task page (My Tasks, Assigned by Me, ...), so a filter on one page stays there
   kpiSort: { key: 'score', dir: -1 },
 };
 let store;
 let unsubscribe = null;
 const app = () => $('#app');
+const TASK_PAGES = ['#/tasks', '#/assigned', '#/all', '#/waiting'];
+const taskPage = (h = location.hash) => TASK_PAGES.find((p) => (h || '').startsWith(p)) || '#/tasks';
+// Filters, search and sort of one task page; each page starts from the defaults.
+const pageFilter = (h) => {
+  const k = taskPage(h);
+  return state.filters[k] || (state.filters[k] = { status: 'active', priority: 'all', platform: 'all', sort: 'due', q: '' });
+};
 
 const byId = (list, id) => list.find((x) => x.id === id);
 const person = (id) => byId(state.profiles, id) || { id, full_name: 'Unknown', email: '' };
@@ -704,7 +711,7 @@ function renderShell() {
     <div class="main">
       <header class="topbar">
         <div class="top-brand">${brandImg('mark', 26)}<span data-brand-name>${esc(appName())}</span></div>
-        <div class="search">${icon.search(16)}<input id="search" placeholder="Search tasks" value="${esc(state.filter.q)}" aria-label="Search tasks"></div>
+        <div class="search">${icon.search(16)}<input id="search" placeholder="Search tasks" value="${esc(TASK_PAGES.includes(location.hash || '#/tasks') ? pageFilter().q : '')}" aria-label="Search tasks"></div>
         <div class="grow"></div>
         <button class="icon-btn logout-btn only-sm" id="logout-top" aria-label="Log out" title="Log out">${icon.out(18)}</button>
         <button class="icon-btn" id="theme-btn" aria-label="Toggle theme">${isDark() ? icon.sun() : icon.moon()}</button>
@@ -744,8 +751,9 @@ function renderShell() {
     $('#theme-btn').innerHTML = isDark() ? icon.sun() : icon.moon();
   });
   $('#search').addEventListener('input', (e) => {
-    state.filter.q = e.target.value;
-    if (!/^#\/(tasks|assigned|all|waiting)/.test(location.hash)) location.hash = '#/tasks'; else renderTaskView();
+    const onTasks = /^#\/(tasks|assigned|all|waiting)/.test(location.hash);
+    pageFilter(onTasks ? location.hash : '#/tasks').q = e.target.value;
+    if (!onTasks) location.hash = '#/tasks'; else renderTaskView();
   });
   updateCounts();
 }
@@ -903,6 +911,9 @@ function route() {
   $('#tab-more')?.classList.toggle('active', !MOBILE_MAIN.includes(h));
   document.body.classList.toggle('has-inline-new', /^#\/(tasks|assigned|all|waiting|calendar)$/.test(h));
   closePopover(); closeMenu();
+  // The search box shows the search of the page you are on (task pages keep their own).
+  const sb = $('#search'), want = TASK_PAGES.includes(h) ? pageFilter(h).q : '';
+  if (sb && sb.value !== want) sb.value = want;
   if (/^#\/(tasks|assigned|all|waiting)$/.test(h)) {
     if ((h === '#/assigned' && !isManager()) || (h === '#/all' && !isAdmin())) { location.hash = '#/tasks'; return; }
     renderTaskView();
@@ -936,10 +947,11 @@ function viewTasks() {
 
 function getViewMode() {
   const def = matchMedia('(max-width: 860px)').matches ? 'cards' : 'board';
-  let v; try { v = localStorage.getItem('taskflow-view') || def; } catch { v = def; }
+  // Each page remembers its own layout; pages never set fall back to the last one picked anywhere.
+  let v; try { v = localStorage.getItem('taskflow-view:' + taskPage()) || localStorage.getItem('taskflow-view') || def; } catch { v = def; }
   return v === 'list' && !listViewOn() ? def : v;
 }
-function setViewMode(v) { try { localStorage.setItem('taskflow-view', v); } catch {} }
+function setViewMode(v) { try { localStorage.setItem('taskflow-view:' + taskPage(), v); } catch {} }
 const canChangeStatus = (t) => t.assigned_to === state.me.id || canEditTask(t);
 
 const DONE_STEP = 5; // completed cards shown on the board before "Show more"
@@ -951,7 +963,7 @@ function renderTaskView() {
     '#/all': ['All Tasks', 'Every task in the organisation (admin view).'],
     '#/waiting': ['Waiting on Me', 'Tasks where someone is blocked and tagged you. Reply or resolve the blocker to unblock them.'],
   };
-  const f = state.filter;
+  const f = pageFilter(h);
   const mode = getViewMode();
   const base = viewTasks();
   const q = f.q.trim().toLowerCase();
@@ -1117,9 +1129,9 @@ function renderTaskView() {
 }
 
 // Anything narrowing the list (sorting doesn't count).
-const filtersActive = () => { const f = state.filter; return f.priority !== 'all' || f.platform !== 'all' || f.q.trim() !== '' || f.status !== 'active'; };
+const filtersActive = () => { const f = pageFilter(); return f.priority !== 'all' || f.platform !== 'all' || f.q.trim() !== '' || f.status !== 'active'; };
 function clearFilters() {
-  Object.assign(state.filter, { priority: 'all', platform: 'all', q: '', status: 'active' });
+  Object.assign(pageFilter(), { priority: 'all', platform: 'all', q: '', status: 'active' });
   const s = $('#search'); if (s) s.value = '';
   renderTaskView();
 }
@@ -1127,7 +1139,7 @@ function clearFilters() {
 function emptyState(h) {
   if (filtersActive()) return `<div class="empty"><div class="art">${icon.search(30)}</div><h3>No tasks match these filters</h3><p>Try another filter, or clear them to see everything.</p>
     <button class="btn primary" id="empty-clear" style="margin-top:10px">${icon.x(16)} Clear filters</button></div>`;
-  const msg = state.filter.q ? ['No matches', 'Try a different search.']
+  const msg = pageFilter().q ? ['No matches', 'Try a different search.']
     : h === '#/assigned' ? ['Nothing assigned yet', 'Create a task and assign it to anyone in any team.']
     : h === '#/waiting' ? ['Nobody is waiting on you', 'When someone tags you on a blocked task, it shows up here.']
     : ['You are all clear', 'New tasks assigned to you will appear here instantly.'];
@@ -2255,8 +2267,9 @@ function openImport() {
         await loadAll();
         closeSheet();
         toast(`Imported ${res.created} task${res.created === 1 ? '' : 's'}`, [a.id === state.me.id ? 'Added to your list.' : `Assigned to ${a.full_name}.`, res.platforms_created ? `${res.platforms_created} new platform${res.platforms_created === 1 ? '' : 's'} added.` : ''].filter(Boolean).join(' '), 'green', icon.check);
-        Object.assign(state.filter, { status: 'all' });
-        if (a.id !== state.me.id && location.hash === '#/tasks' && isManager()) location.hash = '#/assigned'; else route();
+        const toAssigned = a.id !== state.me.id && location.hash === '#/tasks' && isManager();
+        pageFilter(toAssigned ? '#/assigned' : location.hash).status = 'all';
+        if (toAssigned) location.hash = '#/assigned'; else route();
       } catch (ex) { err.textContent = ex.message; go.disabled = false; go.textContent = `Import ${rows.length} task${rows.length === 1 ? '' : 's'}`; }
     });
   });
