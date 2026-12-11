@@ -969,7 +969,12 @@ function renderTaskView() {
   else if (f.platform !== 'all') pool = pool.filter((t) => t.platform_id === f.platform);
   const counts = { active: pool.filter((t) => t.status !== 'completed').length, all: pool.length };
   STATUSES.forEach((s) => { counts[s.id] = pool.filter((t) => t.status === s.id).length; });
+  // The person column of the list: who gave me the task on My Tasks, who it went to elsewhere.
+  const whoKey = h === '#/tasks' ? 'created_by' : 'assigned_to';
+  const whoLabel = whoKey === 'created_by' ? 'Assigned by' : 'Assigned to';
   const sorter = (a, b) => {
+    if (f.sort === 'person') return personSortName(a, whoKey).localeCompare(personSortName(b, whoKey), 'en', { sensitivity: 'base' })
+      || (a.due_date || '9999').localeCompare(b.due_date || '9999') || prioRank[a.priority] - prioRank[b.priority];
     if (f.sort === 'priority') return prioRank[a.priority] - prioRank[b.priority] || (a.due_date || '9').localeCompare(b.due_date || '9');
     if (f.sort === 'recent') return b.created_at.localeCompare(a.created_at);
     return (a.due_date || '9999').localeCompare(b.due_date || '9999') || prioRank[a.priority] - prioRank[b.priority];
@@ -982,7 +987,7 @@ function renderTaskView() {
     f.priority !== 'all' ? prioOf(f.priority).label + ' priority' : '',
     f.platform === 'none' ? 'No platform' : f.platform !== 'all' ? 'Platform: ' + (platformOf(f.platform)?.name || '') : '',
     q ? `Search: "${f.q.trim()}"` : '',
-    { due: 'Sorted by due date', priority: 'Sorted by priority', recent: 'Newest first' }[f.sort] || ''].filter(Boolean) };
+    { due: 'Sorted by due date', priority: 'Sorted by priority', recent: 'Newest first', person: `Sorted by ${whoLabel.toLowerCase()}` }[f.sort] || ''].filter(Boolean) };
 
   const segs = [['active', 'Active'], ...STATUSES.map((s) => [s.id, s.label]), ['all', 'All']];
   const board = `<div class="board">${STATUSES.map((s) => {
@@ -1006,7 +1011,7 @@ function renderTaskView() {
     </div>`;
   }).join('')}</div>`;
   const cards = list.length ? `<div class="card-grid">${list.map((t, i) => taskCard(t, i)).join('')}</div>` : emptyState(h);
-  const listView = list.length ? taskTable(list, h === '#/tasks' ? 'created_by' : 'assigned_to') : emptyState(h);
+  const listView = list.length ? taskTable(list, whoKey, f.sort) : emptyState(h);
   // People view: one section per person (assignee; on My Tasks, who assigned it).
   const byWho = h === '#/tasks' ? 'created_by' : 'assigned_to';
   const groups = new Map();
@@ -1051,6 +1056,7 @@ function renderTaskView() {
         <option value="due" ${f.sort === 'due' ? 'selected' : ''}>Sort by due date</option>
         <option value="priority" ${f.sort === 'priority' ? 'selected' : ''}>Sort by priority</option>
         <option value="recent" ${f.sort === 'recent' ? 'selected' : ''}>Newest first</option>
+        <option value="person" ${f.sort === 'person' ? 'selected' : ''}>Sort by person</option>
       </select>
       ${mode === 'board' ? `<span class="small muted hint">Drag a card to another column to change its status.</span>` : ''}
     </div>
@@ -1073,6 +1079,10 @@ function renderTaskView() {
   $$('[data-status]').forEach((b) => b.addEventListener('click', () => { f.status = b.dataset.status; renderTaskView(); }));
   $('#f-prio').addEventListener('change', (e) => { f.priority = e.target.value; renderTaskView(); });
   $('#f-sort').addEventListener('change', (e) => { f.sort = e.target.value; renderTaskView(); });
+  // List headers sort too: click to sort by that column, click again to go back to due date.
+  $$('[data-lv-sort]').forEach((b) => b.addEventListener('click', () => {
+    f.sort = f.sort === b.dataset.lvSort && f.sort !== 'due' ? 'due' : b.dataset.lvSort; renderTaskView();
+  }));
   $('#f-plat')?.addEventListener('change', (e) => { f.platform = e.target.value; renderTaskView(); });
   $('#f-clear')?.addEventListener('click', clearFilters);
   $('#empty-clear')?.addEventListener('click', clearFilters);
@@ -1274,17 +1284,33 @@ function taskCard(t, i = 0) {
   </article>`;
 }
 
-// List view: one compact row per task, like a spreadsheet.
-function taskTable(list, whoKey) {
+// Name a task is sorted and grouped under in "Sort by person" (meetings: their attendees).
+function personSortName(t, whoKey) {
+  if (isMeeting(t) && whoKey === 'assigned_to') return namesLine(attendeesOf(t)) || '\uffff';
+  return person(t[whoKey])?.full_name || '\uffff';
+}
+
+// List view: one compact row per task, like a spreadsheet. Sorted by person, rows sit under a heading per person.
+function taskTable(list, whoKey, sort) {
   const whoLabel = whoKey === 'created_by' ? 'Assigned by' : 'Assigned to';
+  const sortTh = (key, label, cls) => `<th class="${cls}" ${sort === key ? 'aria-sort="ascending"' : ''}><button type="button" class="lv-sort ${sort === key ? 'on' : ''}" data-lv-sort="${key}" title="Sort by ${esc(label.toLowerCase())}">${esc(label)}<span class="lv-arrow" aria-hidden="true">↓</span></button></th>`;
+  const isMeetRow = (t) => isMeeting(t) && whoKey === 'assigned_to';
+  const groupKey = (t) => isMeetRow(t) ? 'm:' + personSortName(t, whoKey) : 'p:' + (t[whoKey] || '');
+  const groupRow = (t) => {
+    const n = list.filter((x) => groupKey(x) === groupKey(t)).length;
+    const who = person(t[whoKey]);
+    const name = isMeetRow(t) ? esc(namesLine(attendeesOf(t)) || 'Meeting') : who.id === state.me.id ? 'You' : esc(who.full_name);
+    return `<tr class="lv-group"><td colspan="8"><span class="lv-person">${isMeetRow(t) ? avatarStack(attendeesOf(t), 3) : avatar(who, 'sm')}<b>${name}</b><span class="lv-gn">${n} task${n === 1 ? '' : 's'}</span></span></td></tr>`;
+  };
   const short = (d) => d ? new Date(d + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: d.slice(0, 4) !== String(new Date().getFullYear()) ? '2-digit' : undefined }) : '';
   return `<div class="lv-wrap"><table class="lv">
-    <thead><tr><th class="lv-n">#</th><th>Task</th><th class="lv-plat">Platform</th><th class="lv-pr">Priority</th><th class="lv-date lv-start">Start</th><th class="lv-date">Due</th><th>Status</th><th class="lv-who">${whoLabel}</th></tr></thead>
+    <thead><tr><th class="lv-n">#</th><th>Task</th><th class="lv-plat">Platform</th>${sortTh('priority', 'Priority', 'lv-pr')}<th class="lv-date lv-start">Start</th>${sortTh('due', 'Due', 'lv-date')}<th>Status</th>${sortTh('person', whoLabel, 'lv-who')}</tr></thead>
     <tbody>${list.map((t, i) => {
+      const head = sort === 'person' && (i === 0 || groupKey(list[i - 1]) !== groupKey(t)) ? groupRow(t) : '';
       const p = prioOf(t.priority), pl = platformOf(t.platform_id), who = person(t[whoKey]), d = dueInfo(t);
       const overdue = t.status !== 'completed' && t.due_date && t.due_date < todayISO();
       const rc = remarksFor(t.id).length, blocked = openBlockers(t.id).length;
-      return `<tr class="lv-row ${t.status === 'completed' ? 'done' : ''}" data-id="${esc(t.id)}" tabindex="0">
+      return `${head}<tr class="lv-row ${t.status === 'completed' ? 'done' : ''}" data-id="${esc(t.id)}" tabindex="0">
         <td class="lv-n">${i + 1}</td>
         <td class="lv-title"><span class="lv-t">${esc(t.title)}</span><button type="button" class="lv-dup" data-dup="${esc(t.id)}" aria-label="Duplicate task" title="Duplicate">${icon.copy(14)}</button>
           <span class="lv-sub">${isMeeting(t) ? `<span class="meet-chip">${icon.people(12)}Meeting</span>` : ''}<span class="lv-m pill tone-${p.tone}">${p.label}</span>${pl ? `<span class="lv-m lv-mp">${icon.tag(12)}${esc(pl.name)}</span>` : ''}${t.due_date ? `<span class="lv-m ${overdue ? 'is-over' : ''}">${icon.cal(12)}${esc(short(t.due_date))}</span>` : ''}${blocked ? `<span class="lv-flag" title="Blocked">${icon.alert(12)} Blocked</span>` : ''}${rc ? `<span class="lv-rc" title="${rc} remark${rc === 1 ? '' : 's'}">${icon.chat(12)} ${rc}</span>` : ''}${t.repeat && REPEAT_SHORT[t.repeat] ? `<span class="lv-rc" title="Repeats ${esc(repeatLong(t).toLowerCase())}">${icon.repeat(12)}</span>` : ''}</span></td>
