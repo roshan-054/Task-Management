@@ -3,6 +3,9 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.78.0/+esm';
 
 function unwrap({ data, error }) {
+  if (error && /permission denied for (table|function)/.test(error.message)) {
+    throw new Error(error.message + '. An admin needs to run supabase/migrations/020_fix_table_permissions.sql in Supabase.');
+  }
   if (error) throw new Error(error.message);
   return data;
 }
