@@ -2628,9 +2628,9 @@ function deptSection(live) {
       <div class="dept-leads">${leadsLine(leads)}</div>
       <div class="dept-stats">
         <div><b>${people.length}</b><span>People</span></div>
-        <div><b>${n.open.length}</b><span>Open tasks</span></div>
+        <div title="Open tasks"><b>${n.open.length}</b><span>Open</span></div>
         <div class="${n.overdue.length ? 'warn' : ''}"><b>${n.overdue.length}</b><span>Overdue</span></div>
-        <div><b>${n.done.length}</b><span>Completed</span></div>
+        <div title="Completed tasks"><b>${n.done.length}</b><span>Done</span></div>
       </div>
       <div class="dept-progress">${statusBar(n)}<div class="small muted">${n.rate === null ? 'No tasks yet' : `${pct(n.rate)} done${n.onTime === null ? '' : ` · ${pct(n.onTime)} on time`} · ${n.done30} finished in the last 30 days`}</div></div>
       <div class="dept-teams">

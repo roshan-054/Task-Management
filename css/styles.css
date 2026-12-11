@@ -1774,7 +1774,7 @@ a.dept-title:hover h3 { text-decoration: underline; text-underline-offset: 3px; 
 .dept-stats > div { display: flex; flex-direction: column; gap: 1px; padding: 9px 10px; min-width: 0; }
 .dept-stats > div + div { border-left: 1px solid var(--border); }
 .dept-stats b { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.2; }
-.dept-stats span { font-size: 11.5px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; letter-spacing: -0.01em; }
+.dept-stats span { font-size: 11.5px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dept-stats .warn b, .dept-tiles .warn b, .od { color: var(--red); }
 /* status mix bar */
 .dept-progress { display: grid; gap: 6px; align-content: start; }
