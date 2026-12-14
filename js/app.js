@@ -641,7 +641,7 @@ function onRealtime(msg) {
     const { tone, title, ic } = noteStyle(n.type);
     toast(title, n.message, tone, ic);
     chime(tone);
-    const bell = $('#bell'); if (bell) { bell.classList.remove('ring'); void bell.offsetWidth; bell.classList.add('ring'); }
+    const bell = $('#bell'); if (bell) { bell.classList.remove('bell-ring'); void bell.offsetWidth; bell.classList.add('bell-ring'); }
     setTimeout(() => { const st = $('#alert-strip'); if (st) { st.classList.remove('flash'); void st.offsetWidth; st.classList.add('flash'); } }, 0);
     if ('Notification' in window && Notification.permission === 'granted' && document.hidden) {
       try { new Notification(title, { body: n.message, tag: n.id }); } catch {}

@@ -738,8 +738,8 @@ body.is-dragging .col-empty { border-color: var(--accent); color: var(--accent);
 @keyframes pulse { 70% { box-shadow: 0 0 0 10px rgba(255,59,48,0); } 100% { box-shadow: 0 0 0 0 rgba(255,59,48,0); } }
 @keyframes strip-in { from { transform: translateY(-8px); opacity: 0; } }
 @keyframes strip-flash { 30% { transform: scale(1.015); box-shadow: 0 0 0 4px color-mix(in srgb, var(--orange) 50%, transparent); } }
-#bell.ring svg { animation: ring .9s ease 2; transform-origin: 50% 10%; }
-@keyframes ring { 10%, 30% { transform: rotate(14deg); } 20%, 40% { transform: rotate(-14deg); } 50% { transform: rotate(0); } }
+#bell.bell-ring svg { animation: bell-ring .9s ease 2; transform-origin: 50% 10%; }
+@keyframes bell-ring { 10%, 30% { transform: rotate(14deg); } 20%, 40% { transform: rotate(-14deg); } 50% { transform: rotate(0); } }
 @media (max-width: 860px) { .alert-strip { margin: 8px 12px 0; top: 58px; } }
 .notif-page { padding: 6px; }
 .notif-day { padding: 12px 12px 4px; font-size: 12px; font-weight: 700; color: var(--text-3); text-transform: uppercase; letter-spacing: .04em; }
