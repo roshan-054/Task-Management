@@ -969,7 +969,12 @@ function renderTaskView() {
   else if (f.platform !== 'all') pool = pool.filter((t) => t.platform_id === f.platform);
   const counts = { active: pool.filter((t) => t.status !== 'completed').length, all: pool.length };
   STATUSES.forEach((s) => { counts[s.id] = pool.filter((t) => t.status === s.id).length; });
+  // The person column of the list: who gave me the task on My Tasks, who it went to elsewhere.
+  const whoKey = h === '#/tasks' ? 'created_by' : 'assigned_to';
+  const whoLabel = whoKey === 'created_by' ? 'Assigned by' : 'Assigned to';
   const sorter = (a, b) => {
+    if (f.sort === 'person') return personSortName(a, whoKey).localeCompare(personSortName(b, whoKey), 'en', { sensitivity: 'base' })
+      || (a.due_date || '9999').localeCompare(b.due_date || '9999') || prioRank[a.priority] - prioRank[b.priority];
     if (f.sort === 'priority') return prioRank[a.priority] - prioRank[b.priority] || (a.due_date || '9').localeCompare(b.due_date || '9');
     if (f.sort === 'recent') return b.created_at.localeCompare(a.created_at);
     return (a.due_date || '9999').localeCompare(b.due_date || '9999') || prioRank[a.priority] - prioRank[b.priority];
@@ -982,7 +987,7 @@ function renderTaskView() {
     f.priority !== 'all' ? prioOf(f.priority).label + ' priority' : '',
     f.platform === 'none' ? 'No platform' : f.platform !== 'all' ? 'Platform: ' + (platformOf(f.platform)?.name || '') : '',
     q ? `Search: "${f.q.trim()}"` : '',
-    { due: 'Sorted by due date', priority: 'Sorted by priority', recent: 'Newest first' }[f.sort] || ''].filter(Boolean) };
+    { due: 'Sorted by due date', priority: 'Sorted by priority', recent: 'Newest first', person: `Sorted by ${whoLabel.toLowerCase()}` }[f.sort] || ''].filter(Boolean) };
 
   const segs = [['active', 'Active'], ...STATUSES.map((s) => [s.id, s.label]), ['all', 'All']];
   const board = `<div class="board">${STATUSES.map((s) => {
@@ -1006,7 +1011,7 @@ function renderTaskView() {
     </div>`;
   }).join('')}</div>`;
   const cards = list.length ? `<div class="card-grid">${list.map((t, i) => taskCard(t, i)).join('')}</div>` : emptyState(h);
-  const listView = list.length ? taskTable(list, h === '#/tasks' ? 'created_by' : 'assigned_to') : emptyState(h);
+  const listView = list.length ? taskTable(list, whoKey, f.sort) : emptyState(h);
   // People view: one section per person (assignee; on My Tasks, who assigned it).
   const byWho = h === '#/tasks' ? 'created_by' : 'assigned_to';
   const groups = new Map();
@@ -1051,6 +1056,7 @@ function renderTaskView() {
         <option value="due" ${f.sort === 'due' ? 'selected' : ''}>Sort by due date</option>
         <option value="priority" ${f.sort === 'priority' ? 'selected' : ''}>Sort by priority</option>
         <option value="recent" ${f.sort === 'recent' ? 'selected' : ''}>Newest first</option>
+        <option value="person" ${f.sort === 'person' ? 'selected' : ''}>Sort by person</option>
       </select>
       ${mode === 'board' ? `<span class="small muted hint">Drag a card to another column to change its status.</span>` : ''}
     </div>
@@ -1073,6 +1079,10 @@ function renderTaskView() {
   $$('[data-status]').forEach((b) => b.addEventListener('click', () => { f.status = b.dataset.status; renderTaskView(); }));
   $('#f-prio').addEventListener('change', (e) => { f.priority = e.target.value; renderTaskView(); });
   $('#f-sort').addEventListener('change', (e) => { f.sort = e.target.value; renderTaskView(); });
+  // List headers sort too: click to sort by that column, click again to go back to due date.
+  $$('[data-lv-sort]').forEach((b) => b.addEventListener('click', () => {
+    f.sort = f.sort === b.dataset.lvSort && f.sort !== 'due' ? 'due' : b.dataset.lvSort; renderTaskView();
+  }));
   $('#f-plat')?.addEventListener('change', (e) => { f.platform = e.target.value; renderTaskView(); });
   $('#f-clear')?.addEventListener('click', clearFilters);
   $('#empty-clear')?.addEventListener('click', clearFilters);
@@ -1096,6 +1106,7 @@ function renderTaskView() {
       changeStatus(id, col.dataset.col);
     });
   });
+  $$('[data-dup]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); duplicateTask(byId(state.tasks, b.dataset.dup)); }));
   $$('[data-card-del]').forEach((b) => {
     b.addEventListener('click', async (e) => {
       e.stopPropagation();
@@ -1136,6 +1147,16 @@ function emptyState(h) {
 
 const REPEATS = { daily: 'Every day', weekdays: 'Every weekday (Mon–Fri)', weekly: 'Every week', monthly: 'Every month' };
 const REPEAT_SHORT = { daily: 'Daily', weekdays: 'Weekdays', weekly: 'Weekly', monthly: 'Monthly' };
+// Weekly repeats can land on chosen weekdays (ISO numbers: 1 = Mon … 7 = Sun).
+const WEEKDAYS = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6, 'Sat'], [7, 'Sun']];
+const isoDow = (ymd) => new Date((ymd || localToday()) + 'T00:00:00').getDay() || 7;
+const repeatDays = (t) => t && t.repeat === 'weekly' && Array.isArray(t.repeat_days) && t.repeat_days.length ? [...t.repeat_days].map(Number).sort((a, b) => a - b) : null;
+const dayNames = (days, sep = ', ') => days.map((n) => WEEKDAYS[n - 1][1]).join(sep);
+const repeatLong = (t) => { const d = repeatDays(t); return d ? `Every week on ${dayNames(d)}` : REPEATS[t.repeat]; };
+const repeatShort = (t) => { const d = repeatDays(t); return d ? `Weekly · ${dayNames(d)}` : REPEAT_SHORT[t.repeat]; };
+// First date on or after `from` (YYYY-MM-DD) that falls on one of the days.
+const nextOnDays = (from, days) => { const d = new Date(from + 'T00:00:00'); for (let i = 0; i < 7 && !days.includes(d.getDay() || 7); i++) d.setDate(d.getDate() + 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const repeatDaysReady = () => store.mode === 'demo' || state.tasks.some((t) => 'repeat_days' in t);
 const repeatReady = () => store.mode === 'demo' || state.tasks.some((t) => 'repeat' in t);
 const STATUS_HINT = { not_started: 'Not picked up yet', in_progress: 'Being worked on', on_hold: 'Paused or blocked', completed: 'Done' };
 function statusSelect(t) {
@@ -1207,8 +1228,16 @@ function platformChip(t) {
   return pl ? `<span class="plat-chip" title="Platform: ${esc(pl.name)}${pl.archived ? ' (removed)' : ''}">${icon.tag(12)}${esc(pl.name)}</span>` : '';
 }
 
-function personChip(label, p) {
-  return `<div class="who-block"><span class="k">${label}</span><span class="v">${avatar(p, 'sm')}<span>${p.id === state.me.id ? 'You' : esc(p.full_name)}</span></span></div>`;
+// Board/cards: who gave it and who has it, on one short line (full names in the tooltip).
+function cardWho(t, creator, assignee) {
+  const nm = (p) => p.id === state.me.id ? 'You' : esc(p.full_name.split(' ')[0]);
+  const full = (p) => p.id === state.me.id ? 'you' : p.full_name;
+  if (isMeeting(t)) {
+    const at = attendeesOf(t);
+    return `<span class="tcard-who" title="${esc(`Organiser: ${full(creator)}${at.length ? ` · People: ${at.map(full).join(', ')}` : ' · No one tagged'}`)}">${avatar(creator, 'sm')}${at.length ? `<span class="who-sep">${icon.people(12)}</span>${avatarStack(at, 3)}` : ''}</span>`;
+  }
+  if (creator.id === assignee.id) return `<span class="tcard-who" title="${esc(`Assigned by ${full(creator)} to ${full(assignee)}`)}">${avatar(assignee, 'sm')}<span class="who-n">${nm(assignee)}</span></span>`;
+  return `<span class="tcard-who" title="${esc(`Assigned by ${full(creator)} to ${full(assignee)}`)}">${avatar(creator, 'sm')}<span class="who-sep">→</span>${avatar(assignee, 'sm')}<span class="who-n">${nm(assignee)}</span></span>`;
 }
 
 function taskCard(t, i = 0) {
@@ -1230,45 +1259,61 @@ function taskCard(t, i = 0) {
       ${platformChip(t)}
       ${dueChip(t)}
       ${isMeeting(t) ? `<span class="meet-chip" title="Meeting">${icon.people(12)}Meeting</span>` : ''}
-      ${t.repeat && REPEATS[t.repeat] ? `<span class="rep-chip" title="Repeats ${esc(REPEATS[t.repeat].toLowerCase())}">${icon.repeat(12)}${esc(REPEAT_SHORT[t.repeat])}</span>` : ''}
-      ${locked ? `<span class="lock" title="${isMeeting(t) ? `Only ${esc(creator.full_name)} can change this meeting or mark it complete. You can add remarks.` : 'Assigned by someone else. You can update the status only.'}">${icon.lock(13)}</span>` : ''}
-      ${canEditTask(t) ? `<button type="button" class="card-del" data-card-del="${esc(t.id)}" aria-label="Delete task" title="Delete task">${icon.trash(14)}</button>` : ''}
+      ${t.repeat && REPEATS[t.repeat] ? `<span class="rep-chip" title="Repeats ${esc(repeatLong(t).toLowerCase())}">${icon.repeat(12)}${esc(repeatShort(t))}</span>` : ''}
+      ${locked ? `<span class="lock" title="${isMeeting(t) ? `Only ${esc(creator.full_name)} can change this meeting or mark it complete. You can add remarks.` : 'Assigned by someone else. You can update the status only.'}">${icon.lock(12)}</span>` : ''}
+      <span class="tcard-acts">
+        <button type="button" class="card-dup" data-dup="${esc(t.id)}" aria-label="Duplicate task" title="Duplicate">${icon.copy(14)}</button>
+        ${canEditTask(t) ? `<button type="button" class="card-del" data-card-del="${esc(t.id)}" aria-label="Delete task" title="Delete task">${icon.trash(14)}</button>` : ''}
+      </span>
     </div>
     <h3 class="tcard-title">${esc(t.title)}</h3>
     ${t.description ? `<p class="task-desc">${esc(t.description)}</p>` : ''}
-    ${links.length ? `<div class="links">${links.map((l) => `<a class="link-chip" href="${esc(l.href)}" target="_blank" rel="noopener noreferrer">${icon.link(13)}<span>${esc(l.label || new URL(l.href).hostname)}</span></a>`).join('')}</div>` : ''}
+    ${links.length ? `<div class="links">${links.map((l) => `<a class="link-chip" href="${esc(l.href)}" target="_blank" rel="noopener noreferrer">${icon.link(12)}<span>${esc(l.label || new URL(l.href).hostname)}</span></a>`).join('')}</div>` : ''}
     ${blockerBanner(t)}
-    <div class="tcard-people">
-      ${isMeeting(t) ? personChip('Organiser', creator) + `<div class="who-block"><span class="k">People</span><span class="v">${attendeesOf(t).length ? `${avatarStack(attendeesOf(t), 3)}<span>${esc(namesLine(attendeesOf(t)))}</span>` : '<span class="muted">No one tagged</span>'}</span></div>`
-        : personChip('Assigned by', creator) + personChip('Assigned to', assignee)}
-    </div>
     <div class="tcard-foot">
       ${canStatus ? statusSelect(t) : `<span class="pill dot tone-${statusOf(t.status).tone}">${statusOf(t.status).label}</span>`}
-      <span class="foot-icons">
-        ${nextReminder(t) ? `<span class="rem-count" title="Reminder ${esc(fmtDateTime(nextReminder(t).remind_at))}">${icon.bell(13)}</span>` : ''}
-        ${remarksFor(t.id).length ? `<span class="remark-count" title="Remarks">${icon.chat(13)} ${remarksFor(t.id).length}</span>` : ''}
-      </span>
+      ${cardWho(t, creator, assignee)}
     </div>
     <div class="tcard-when ${t.completed_at && t.status === 'completed' ? 'is-done' : ''}">
-      ${t.completed_at && t.status === 'completed' ? `${icon.check(13)}<span>Completed ${esc(fmtDateTime(t.completed_at))}</span>` : `<span>Added ${esc(timeAgo(t.created_at))}</span>`}
+      ${t.completed_at && t.status === 'completed' ? `${icon.check(12)}<span title="${esc(fmtDateTime(t.completed_at))}">Done ${esc(timeAgo(t.completed_at).replace('Just now', 'just now'))}</span>` : `<span>Added ${esc(timeAgo(t.created_at).replace('Just now', 'just now'))}</span>`}
+      <span class="foot-icons">
+        ${nextReminder(t) ? `<span class="rem-count" title="Reminder ${esc(fmtDateTime(nextReminder(t).remind_at))}">${icon.bell(12)}</span>` : ''}
+        ${remarksFor(t.id).length ? `<span class="remark-count" title="Remarks">${icon.chat(12)} ${remarksFor(t.id).length}</span>` : ''}
+      </span>
     </div>
   </article>`;
 }
 
-// List view: one compact row per task, like a spreadsheet.
-function taskTable(list, whoKey) {
+// Name a task is sorted and grouped under in "Sort by person" (meetings: their attendees).
+function personSortName(t, whoKey) {
+  if (isMeeting(t) && whoKey === 'assigned_to') return namesLine(attendeesOf(t)) || '\uffff';
+  return person(t[whoKey])?.full_name || '\uffff';
+}
+
+// List view: one compact row per task, like a spreadsheet. Sorted by person, rows sit under a heading per person.
+function taskTable(list, whoKey, sort) {
   const whoLabel = whoKey === 'created_by' ? 'Assigned by' : 'Assigned to';
+  const sortTh = (key, label, cls) => `<th class="${cls}" ${sort === key ? 'aria-sort="ascending"' : ''}><button type="button" class="lv-sort ${sort === key ? 'on' : ''}" data-lv-sort="${key}" title="Sort by ${esc(label.toLowerCase())}">${esc(label)}<span class="lv-arrow" aria-hidden="true">↓</span></button></th>`;
+  const isMeetRow = (t) => isMeeting(t) && whoKey === 'assigned_to';
+  const groupKey = (t) => isMeetRow(t) ? 'm:' + personSortName(t, whoKey) : 'p:' + (t[whoKey] || '');
+  const groupRow = (t) => {
+    const n = list.filter((x) => groupKey(x) === groupKey(t)).length;
+    const who = person(t[whoKey]);
+    const name = isMeetRow(t) ? esc(namesLine(attendeesOf(t)) || 'Meeting') : who.id === state.me.id ? 'You' : esc(who.full_name);
+    return `<tr class="lv-group"><td colspan="8"><span class="lv-person">${isMeetRow(t) ? avatarStack(attendeesOf(t), 3) : avatar(who, 'sm')}<b>${name}</b><span class="lv-gn">${n} task${n === 1 ? '' : 's'}</span></span></td></tr>`;
+  };
   const short = (d) => d ? new Date(d + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: d.slice(0, 4) !== String(new Date().getFullYear()) ? '2-digit' : undefined }) : '';
   return `<div class="lv-wrap"><table class="lv">
-    <thead><tr><th class="lv-n">#</th><th>Task</th><th class="lv-plat">Platform</th><th class="lv-pr">Priority</th><th class="lv-date lv-start">Start</th><th class="lv-date">Due</th><th>Status</th><th class="lv-who">${whoLabel}</th></tr></thead>
+    <thead><tr><th class="lv-n">#</th><th>Task</th><th class="lv-plat">Platform</th>${sortTh('priority', 'Priority', 'lv-pr')}<th class="lv-date lv-start">Start</th>${sortTh('due', 'Due', 'lv-date')}<th>Status</th>${sortTh('person', whoLabel, 'lv-who')}</tr></thead>
     <tbody>${list.map((t, i) => {
+      const head = sort === 'person' && (i === 0 || groupKey(list[i - 1]) !== groupKey(t)) ? groupRow(t) : '';
       const p = prioOf(t.priority), pl = platformOf(t.platform_id), who = person(t[whoKey]), d = dueInfo(t);
       const overdue = t.status !== 'completed' && t.due_date && t.due_date < todayISO();
       const rc = remarksFor(t.id).length, blocked = openBlockers(t.id).length;
-      return `<tr class="lv-row ${t.status === 'completed' ? 'done' : ''}" data-id="${esc(t.id)}" tabindex="0">
+      return `${head}<tr class="lv-row ${t.status === 'completed' ? 'done' : ''}" data-id="${esc(t.id)}" tabindex="0">
         <td class="lv-n">${i + 1}</td>
-        <td class="lv-title"><span class="lv-t">${esc(t.title)}</span>
-          <span class="lv-sub">${isMeeting(t) ? `<span class="meet-chip">${icon.people(12)}Meeting</span>` : ''}<span class="lv-m pill tone-${p.tone}">${p.label}</span>${pl ? `<span class="lv-m lv-mp">${icon.tag(12)}${esc(pl.name)}</span>` : ''}${t.due_date ? `<span class="lv-m ${overdue ? 'is-over' : ''}">${icon.cal(12)}${esc(short(t.due_date))}</span>` : ''}${blocked ? `<span class="lv-flag" title="Blocked">${icon.alert(12)} Blocked</span>` : ''}${rc ? `<span class="lv-rc" title="${rc} remark${rc === 1 ? '' : 's'}">${icon.chat(12)} ${rc}</span>` : ''}${t.repeat && REPEAT_SHORT[t.repeat] ? `<span class="lv-rc" title="Repeats ${esc(REPEATS[t.repeat].toLowerCase())}">${icon.repeat(12)}</span>` : ''}</span></td>
+        <td class="lv-title"><span class="lv-t">${esc(t.title)}</span><button type="button" class="lv-dup" data-dup="${esc(t.id)}" aria-label="Duplicate task" title="Duplicate">${icon.copy(14)}</button>
+          <span class="lv-sub">${isMeeting(t) ? `<span class="meet-chip">${icon.people(12)}Meeting</span>` : ''}<span class="lv-m pill tone-${p.tone}">${p.label}</span>${pl ? `<span class="lv-m lv-mp">${icon.tag(12)}${esc(pl.name)}</span>` : ''}${t.due_date ? `<span class="lv-m ${overdue ? 'is-over' : ''}">${icon.cal(12)}${esc(short(t.due_date))}</span>` : ''}${blocked ? `<span class="lv-flag" title="Blocked">${icon.alert(12)} Blocked</span>` : ''}${rc ? `<span class="lv-rc" title="${rc} remark${rc === 1 ? '' : 's'}">${icon.chat(12)} ${rc}</span>` : ''}${t.repeat && REPEAT_SHORT[t.repeat] ? `<span class="lv-rc" title="Repeats ${esc(repeatLong(t).toLowerCase())}">${icon.repeat(12)}</span>` : ''}</span></td>
         <td class="lv-plat">${pl ? `<span class="plat-chip">${icon.tag(12)}${esc(pl.name)}</span>` : '<span class="muted">—</span>'}</td>
         <td class="lv-pr"><span class="pill tone-${p.tone}">${p.label}</span></td>
         <td class="lv-date lv-start">${t.start_date ? esc(short(t.start_date)) : '<span class="muted">—</span>'}</td>
@@ -1295,7 +1340,7 @@ async function changeStatus(id, status) {
     const updated = await store.updateTask(id, { status });
     Object.assign(t, updated);
     if (status === 'completed') await completeLinkedTodos(id);
-    if (status === 'completed' && t.repeat) { try { state.tasks = await store.listTasks(); } catch {} toast('Next one created', `"${t.title}" repeats ${REPEATS[t.repeat].toLowerCase()}.`, 'blue', icon.repeat); }
+    if (status === 'completed' && t.repeat) { try { state.tasks = await store.listTasks(); } catch {} toast('Next one created', `"${t.title}" repeats ${repeatLong(t).toLowerCase()}.`, 'blue', icon.repeat); }
     if (status === 'completed') toast('Nice work', isMeeting(t) && attendeesOf(t).length ? 'Everyone in the meeting has been notified.' : t.created_by !== state.me.id ? `${person(t.created_by).full_name} has been notified.` : isMeeting(t) ? 'Meeting marked as done.' : 'Task completed.', 'green', icon.check);
   } catch (e) { t.status = prev; fail(e); }
   if (/^#\/(tasks|assigned|all|waiting)/.test(location.hash)) renderTaskView();
@@ -1454,7 +1499,9 @@ function openTask(t) {
       ${canStatus ? `<div class="field"><label>Work status</label>
         <div class="status-picker">${STATUSES.map((s) => `<button type="button" class="tone-${s.tone} ${s.id === t.status ? 'active' : ''}" data-set="${s.id}" style="background:${s.id === t.status ? '' : 'var(--surface)'}">${statusIcon[s.id](22)}${s.label}</button>`).join('')}</div></div>`
         : `<div class="detail"><div class="k">Status</div><div class="v"><span class="pill dot tone-${statusOf(t.status).tone}">${statusOf(t.status).label}</span></div></div>`}
+      <button type="button" class="btn ghost sm" data-dup-open style="justify-self:start">${icon.copy(14)} Duplicate as a new task</button>
     </div>`, (ov) => {
+    $('[data-dup-open]', ov).addEventListener('click', () => duplicateTask(t));
     loadHistory(t, ov);
     renderRemarks(t, ov);
     bindTodoButton(t, ov);
@@ -1508,7 +1555,7 @@ function taskSummary(t) {
       ${t.start_date ? `<span class="ts-chip">${icon.play(14)}Start ${esc(fmtDate(t.start_date))}</span>` : ''}
       ${t.due_date ? `<span class="ts-chip ${d ? 'due-' + d.state : ''}">${icon.cal(14)}Due ${esc(fmtDate(t.due_date))}${t.due_time ? ', ' + esc(fmtTime(t.due_time)) : ''}${d && d.state !== 'ok' && d.state !== 'done' ? ` · ${esc(d.label)}` : ''}</span>` : `<span class="ts-chip">${icon.cal(14)}No due date</span>`}
       ${pl ? `<span class="ts-chip plat">${icon.tag(14)}${esc(pl.name)}</span>` : ''}
-      ${t.repeat && REPEATS[t.repeat] ? `<span class="ts-chip">${icon.repeat(14)}${esc(REPEATS[t.repeat])}</span>` : ''}
+      ${t.repeat && REPEATS[t.repeat] ? `<span class="ts-chip">${icon.repeat(14)}${esc(repeatLong(t))}</span>` : ''}
     </div>
     <div class="ts-meta">${t.imported ? 'Imported from a sheet · ' : ''}Created ${esc(fmtDateTime(t.created_at))}${t.completed_at && t.status === 'completed' ? ` · Completed ${esc(fmtDateTime(t.completed_at))}` : ''}</div>
   </section>`;
@@ -1522,20 +1569,49 @@ function readTaskDraft() {
 function writeTaskDraft(d) { try { if (d) localStorage.setItem(draftKey(), JSON.stringify(d)); else localStorage.removeItem(draftKey()); } catch {} }
 const draftHasContent = (d) => !!(d && ((d.title || '').trim() || (d.description || '').trim() || (d.links || []).some((l) => (l.url || l.label || '').trim()) || (d.attendees || []).length));
 
-function openTaskEditor(t = null, prefill = {}) {
+// Duplicate: open a New task form filled in from an existing task, ready to tweak and create.
+// Status starts over; remarks, history and reminders are not copied.
+function duplicateTask(t) {
+  if (!t) return;
+  const meeting = isMeeting(t) && canCreateMeeting();
+  const copy = {
+    title: ('Copy of ' + t.title.replace(/^(Copy of )+/i, '')).slice(0, 200),
+    description: t.description || '',
+    priority: t.priority || 'medium',
+    status: 'not_started',
+    due_date: t.due_date || '',
+    due_time: t.due_time || '',
+    repeat: t.repeat || '',
+    links: (t.links || []).map((l) => ({ label: l.label || '', url: l.url || '' })),
+    platform_id: t.platform_id || null,
+    assigned_to: !isManager() ? state.me.id : isMeeting(t) ? '' : (t.assigned_to || ''),
+    task_type: meeting ? 'meeting' : 'task',
+    attendees: meeting ? (t.attendees || []).filter((id) => id !== state.me.id) : [],
+  };
+  if (Array.isArray(t.repeat_days)) copy.repeat_days = [...t.repeat_days];
+  openTaskEditor(null, copy, { duplicate: true });
+}
+
+function openTaskEditor(t = null, prefill = {}, opts = {}) {
   const editing = !!t;
-  const draft = editing ? null : readTaskDraft();
+  const dup = !editing && !!opts.duplicate;
+  const draft = editing || dup ? null : readTaskDraft();
   const restored = draftHasContent(draft);
   const blank = { title: '', description: '', priority: 'medium', status: 'not_started', due_date: '', links: [], platform_id: null, assigned_to: isManager() ? '' : state.me.id, task_type: 'task', attendees: [] };
   if (restored && draft.task_type === 'meeting' && !canCreateMeeting()) draft.task_type = 'task';
   if (restored && !isManager()) draft.assigned_to = state.me.id;
   const data = t || { ...blank, ...(restored ? draft : {}), ...prefill };
+  const lockRepeat = editing && t.created_by !== state.me.id && !isAdmin();
+  const days = new Set(repeatDays({ repeat: 'weekly', repeat_days: data.repeat_days }) || [isoDow(data.due_date)]);
+  let daysTouched = !!(data.repeat_days && data.repeat_days.length);
   let kind = isMeeting(data) ? 'meeting' : 'task';
   const showType = isMeeting(data) || canCreateMeeting();
   const attendees = new Set(data.attendees || []);
-  openSheet(`${sheetHead(editing ? (kind === 'meeting' ? 'Edit meeting' : 'Edit task') : (kind === 'meeting' ? 'New meeting' : 'New task'))}
+  const newHead = (m) => dup ? (m ? 'Duplicate meeting' : 'Duplicate task') : (m ? 'New meeting' : 'New task');
+  openSheet(`${sheetHead(editing ? (kind === 'meeting' ? 'Edit meeting' : 'Edit task') : newHead(kind === 'meeting'))}
     <form id="task-form" novalidate><div class="sheet-body">
       ${editing ? taskSummary(t) : ''}
+      ${dup ? `<div class="draft-note">${icon.copy(15)}<span>Copied from another task. Change anything you need, then create it.</span></div>` : ''}
       ${restored ? `<div class="draft-note" id="draft-note">${icon.clock(15)}<span>Picked up where you left off${draft.saved_at ? ` · saved ${esc(fmtDateTime(draft.saved_at))}` : ''}</span><button type="button" class="draft-discard" id="draft-discard">Start fresh</button></div>` : ''}
       ${showType ? `<div class="field"><label id="t-kind-l">Type</label>
         <div class="segmented kind-seg" role="radiogroup" aria-labelledby="t-kind-l">
@@ -1562,11 +1638,14 @@ function openTaskEditor(t = null, prefill = {}) {
       <div class="row">
         <div class="field"><label for="t-time">Time <span class="muted" style="font-weight:400">(optional)</span></label><input type="hidden" id="t-time" value="${esc(data.due_time || '')}"><div data-timepick></div></div>
         <div class="field"><label for="t-repeat">${icon.repeat(14)} Repeat</label>
-        <select class="select" id="t-repeat" ${editing && t.created_by !== state.me.id && !isAdmin() ? 'disabled' : ''}>
+        <select class="select" id="t-repeat" ${lockRepeat ? 'disabled' : ''}>
           <option value="">Doesn't repeat</option>${Object.entries(REPEATS).map(([k, v]) => `<option value="${k}" ${data.repeat === k ? 'selected' : ''}>${v}</option>`).join('')}
         </select>
-        <span class="small muted" id="t-repeat-hint">${data.repeat ? 'Next one is created when this is completed.' : ''}</span></div>
+        <span class="small muted" id="t-repeat-hint"></span></div>
       </div>
+      <div class="field" id="t-days-field" ${data.repeat === 'weekly' ? '' : 'hidden'}><label id="t-days-l">Repeat on</label>
+        <div class="day-chips" role="group" aria-labelledby="t-days-l">${WEEKDAYS.map(([n, l]) => `<button type="button" class="day-chip ${days.has(n) ? 'on' : ''}" data-day="${n}" aria-pressed="${days.has(n)}" ${lockRepeat ? 'disabled' : ''}>${l}</button>`).join('')}</div>
+        <span class="small muted">Pick one day or several.</span></div>
       <div data-reminders></div>
       <div class="field"><label>Related links</label>
         <div id="links" style="display:grid;gap:8px">${(data.links || []).map(linkRow).join('')}</div>
@@ -1576,8 +1655,9 @@ function openTaskEditor(t = null, prefill = {}) {
     </div>
     <div class="sheet-foot">
       ${editing ? `<button type="button" class="btn danger left" id="t-delete">${icon.trash(16)} Delete</button>` : ''}
-      ${editing ? '' : `<span class="draft-status left" id="draft-status" aria-live="polite">${restored ? 'Draft saved' : ''}</span>`}
-      <button type="button" class="btn" ${editing ? 'data-close' : 'data-cancel-draft'}>Cancel</button>
+      ${editing ? `<button type="button" class="btn ghost" id="t-dup">${icon.copy(16)} Duplicate</button>` : ''}
+      ${editing || dup ? '' : `<span class="draft-status left" id="draft-status" aria-live="polite">${restored ? 'Draft saved' : ''}</span>`}
+      <button type="button" class="btn" ${editing || dup ? 'data-close' : 'data-cancel-draft'}>Cancel</button>
       <button type="submit" class="btn primary" id="t-submit">${editing ? 'Save changes' : kind === 'meeting' ? 'Create meeting' : 'Create task'}</button>
     </div></form>`, (ov) => {
     if (editing) { loadHistory(t, ov); renderRemarks(t, ov); bindTodoButton(t, ov); }
@@ -1588,7 +1668,7 @@ function openTaskEditor(t = null, prefill = {}) {
     let draftOn = false;
     let draftTimer = 0;
     const saveDraft = () => {
-      if (editing || !draftOn) return;
+      if (editing || dup || !draftOn) return;
       clearTimeout(draftTimer);
       draftTimer = setTimeout(() => {
         if (!draftOn) return;
@@ -1610,6 +1690,7 @@ function openTaskEditor(t = null, prefill = {}) {
           due_date: $('#t-due', ov).value,
           due_time: $('#t-time', ov).value,
           repeat: $('#t-repeat', ov).value,
+          repeat_days: $('#t-repeat', ov).value === 'weekly' ? [...days] : null,
           platform_id: chosenPlat || null,
           attendees: [...attendees],
           links: $$('.link-row', ov).map((r) => ({ label: $('[data-l=label]', r).value, url: $('[data-l=url]', r).value })),
@@ -1652,7 +1733,7 @@ function openTaskEditor(t = null, prefill = {}) {
       $('#assignee-field', ov).style.display = m ? 'none' : '';
       $('#t-due-l', ov).textContent = m ? 'Meeting date' : 'Due date';
       $('#t-title', ov).placeholder = m ? 'What is the meeting about?' : 'What needs to be done?';
-      if (!editing) { $('#t-submit', ov).textContent = m ? 'Create meeting' : 'Create task'; $('.sheet-head h2', ov).textContent = m ? 'New meeting' : 'New task'; }
+      if (!editing) { $('#t-submit', ov).textContent = m ? 'Create meeting' : 'Create task'; $('.sheet-head h2', ov).textContent = newHead(m); }
       $$('[data-kind]', ov).forEach((b) => { const on = b.dataset.kind === kind; b.classList.toggle('active', on); b.setAttribute('aria-checked', String(on)); });
       drawPeople(); renderPlat(); rem?.redraw();
     };
@@ -1665,7 +1746,33 @@ function openTaskEditor(t = null, prefill = {}) {
       if (!['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp'].includes(e.key)) return; e.preventDefault();
       const bs = $$('.st-opt', ov); const i = bs.indexOf(document.activeElement); const n = bs[(i + (/Right|Down/.test(e.key) ? 1 : -1) + bs.length) % bs.length]; n.focus(); n.click();
     });
-    $('#t-repeat', ov).addEventListener('change', (e) => { $('#t-repeat-hint', ov).textContent = e.target.value ? 'Next one is created when this is completed.' : ''; });
+    const repeatHint = () => {
+      const rp = $('#t-repeat', ov).value;
+      $('#t-days-field', ov).hidden = rp !== 'weekly';
+      if (rp !== 'weekly') { $('#t-repeat-hint', ov).textContent = rp ? 'Next one is created when this is completed.' : ''; return; }
+      const d = [...days].sort((a, b) => a - b);
+      const due = $('#t-due', ov).value;
+      const off = due && !d.includes(isoDow(due));
+      $('#t-repeat-hint', ov).textContent = off
+        ? `This one is due ${WEEKDAYS[isoDow(due) - 1][1]}, then every ${dayNames(d, ' & ')}.`
+        : `Next one is created on the next ${dayNames(d, ' or ')} when this is completed.`;
+    };
+    // Until a day is picked by hand, the day follows the due date.
+    const syncDaysToDue = () => {
+      if (daysTouched) return;
+      days.clear(); days.add(isoDow($('#t-due', ov).value));
+      $$('.day-chip', ov).forEach((b) => { const on = days.has(+b.dataset.day); b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
+    };
+    $('#t-repeat', ov).addEventListener('change', () => { syncDaysToDue(); repeatHint(); });
+    $$('.day-chip', ov).forEach((b) => b.addEventListener('click', () => {
+      const n = +b.dataset.day;
+      if (days.has(n) && days.size === 1) return;  // keep at least one day
+      if (days.has(n)) days.delete(n); else days.add(n);
+      daysTouched = true;
+      b.classList.toggle('on', days.has(n)); b.setAttribute('aria-pressed', String(days.has(n)));
+      repeatHint(); saveDraft();
+    }));
+    repeatHint();
     mountTimePicker($('[data-timepick]', ov), $('#t-time', ov));
     rem = mountReminders($('[data-reminders]', ov), {
       task: t, getDue: () => ({ date: $('#t-due', ov).value || ($('#t-time', ov).value ? localToday() : ''), time: $('#t-time', ov).value }),
@@ -1683,13 +1790,15 @@ function openTaskEditor(t = null, prefill = {}) {
     ['#t-due', '#t-time'].forEach((sel) => ['change', 'input'].forEach((ev) => $(sel, ov).addEventListener(ev, () => {
       // Picking a time with no date means today.
       if (sel === '#t-time' && $('#t-time', ov).value && !$('#t-due', ov).value) $('#t-due', ov).value = localToday();
+      syncDaysToDue(); repeatHint();
       rem.redraw();
     })));
     const linksEl = $('#links', ov);
     const bindRm = () => $$('[data-rm]', linksEl).forEach((b) => { b.onclick = () => { b.closest('.link-row').remove(); saveDraft(); }; });
     bindRm();
     $('#add-link', ov).addEventListener('click', () => { linksEl.insertAdjacentHTML('beforeend', linkRow()); bindRm(); $$('[data-l="label"]', linksEl).pop().focus(); });
-    if (!editing) {
+    $('#t-dup', ov)?.addEventListener('click', () => duplicateTask(t));
+    if (!editing && !dup) {
       ['input', 'change'].forEach((ev) => $('#task-form', ov).addEventListener(ev, saveDraft));
       $$('[data-kind], .st-opt', ov).forEach((b) => b.addEventListener('click', saveDraft));
       // Closing by outside click, Esc or the X keeps the draft. Cancel throws it away, with an Undo.
@@ -1734,7 +1843,9 @@ function openTaskEditor(t = null, prefill = {}) {
       if (!state.remindersReady && !payload.due_time) delete payload.due_time;  // database not updated yet
       const rp = $('#t-repeat', ov).value || null;
       if (repeatReady() || rp) payload.repeat = rp;
-      if (rp && !payload.due_date) payload.due_date = localToday();
+      const rd = rp === 'weekly' ? [...days].sort((a, b) => a - b) : null;
+      if (rd || repeatDaysReady()) payload.repeat_days = rd;
+      if (rp && !payload.due_date) payload.due_date = rd ? nextOnDays(localToday(), rd) : localToday();
       if (kind === 'meeting' || (meetingsReady() && 'task_type' in data)) { payload.task_type = kind; payload.attendees = kind === 'meeting' ? [...attendees] : []; }
       if (auto && !payload.assigned_to) payload.assigned_to = state.me.id;
       if (!payload.title) return { payload, error: kind === 'meeting' ? 'Give the meeting a title.' : 'Give the task a title.', focus: '#t-title' };
@@ -1786,7 +1897,7 @@ function openTaskEditor(t = null, prefill = {}) {
           toast(kind === 'meeting' ? 'Meeting updated' : 'Task updated', '', 'blue', icon.check);
         } else {
           const n = await store.createTask(payload);
-          clearTimeout(draftTimer); draftOn = false; writeTaskDraft(null);
+          clearTimeout(draftTimer); draftOn = false; if (!dup) writeTaskDraft(null);
           if (!byId(state.tasks, n.id)) state.tasks.unshift(n);
           await rem.save(n);
           const a = person(n.assigned_to);
@@ -1795,7 +1906,7 @@ function openTaskEditor(t = null, prefill = {}) {
           if (n.assigned_to !== state.me.id && location.hash === '#/tasks') { location.hash = '#/assigned'; closeSheet(); return; }
         }
         closeSheet(); route();
-      } catch (ex) { err.textContent = ex.message; btn.disabled = false; creating = false; if (!editing) ov._onDismiss = () => autoCreate(); }
+      } catch (ex) { err.textContent = ex.message; btn.disabled = false; creating = false; if (!editing && !dup) ov._onDismiss = () => autoCreate(); }
     });
   });
 }
@@ -2501,7 +2612,7 @@ function deptPeople(d, live = state.profiles.filter((p) => !p.deleted_at)) {
 const leadsLine = (leads) => leads.length ? `${avatarStack(leads, 3)}<span class="small"><span class="muted">Led by</span> ${esc(namesLine(leads.slice(0, 2)))}${leads.length > 2 ? ` +${leads.length - 2}` : ''}</span>` : '<span class="small muted">No manager in this department yet</span>';
 const statusBar = (w) => {
   const total = w.tasks.length;
-  if (!total) return '<div class="dept-bar empty" title="No tasks yet"></div>';
+  if (!total) return '<div class="dept-bar is-none" title="No tasks yet"></div>';
   return `<div class="dept-bar" role="img" aria-label="${STATUSES.map((s) => `${w.byStatus[s.id]} ${s.label.toLowerCase()}`).join(', ')}">${STATUSES.map((s) => w.byStatus[s.id] ? `<span class="s-${s.id}" style="flex:${w.byStatus[s.id]}" title="${s.label}: ${w.byStatus[s.id]}"></span>` : '').join('')}</div>`;
 };
 const statusLegend = (w) => `<div class="dept-legend">${STATUSES.map((s) => `<span><i class="s-${s.id}"></i>${s.label} <b>${w.byStatus[s.id]}</b></span>`).join('')}</div>`;
@@ -2543,9 +2654,9 @@ function deptSection(live) {
       <div class="dept-leads">${leadsLine(leads)}</div>
       <div class="dept-stats">
         <div><b>${people.length}</b><span>People</span></div>
-        <div><b>${n.open.length}</b><span>Open tasks</span></div>
+        <div title="Open tasks"><b>${n.open.length}</b><span>Open</span></div>
         <div class="${n.overdue.length ? 'warn' : ''}"><b>${n.overdue.length}</b><span>Overdue</span></div>
-        <div><b>${n.done.length}</b><span>Completed</span></div>
+        <div title="Completed tasks"><b>${n.done.length}</b><span>Done</span></div>
       </div>
       <div class="dept-progress">${statusBar(n)}<div class="small muted">${n.rate === null ? 'No tasks yet' : `${pct(n.rate)} done${n.onTime === null ? '' : ` · ${pct(n.onTime)} on time`} · ${n.done30} finished in the last 30 days`}</div></div>
       <div class="dept-teams">
@@ -3692,57 +3803,121 @@ function mountReminders(box, { task, getDue, live = false, assigneeId = null, ne
   return { redraw: draw, save };
 }
 
-// Friendly time picker: quick picks plus hour / minute / AM-PM buttons.
+// Read a typed time: "2", "230", "2:30", "230p", "2:30 pm", "14:30", "1430", "9a", "noon".
+// A bare 1–6 (no AM/PM) means afternoon, since that's when work tasks fall.
+function parseTimeText(s) {
+  s = String(s || '').trim().toLowerCase().replace(/[\s.]/g, '');
+  if (!s) return null;
+  if (s === 'noon') return { h: 12, m: 0 };
+  if (s === 'midnight') return { h: 0, m: 0 };
+  const mt = /^(\d{1,2})(?::?(\d{2}))?(a|am|p|pm)?$/.exec(s);
+  if (!mt) return null;
+  let h = +mt[1]; const m = mt[2] ? +mt[2] : 0, ap = mt[3];
+  if (m > 59) return null;
+  if (ap) { if (h < 1 || h > 12) return null; h = h % 12 + (ap[0] === 'p' ? 12 : 0); }
+  else if (h > 23) return null;
+  else if (mt[1].length === 1 && h >= 1 && h <= 6) h += 12;
+  return { h, m };
+}
+
+// Time picker: type a time into the field, or pick from a 15-minute list.
 // Writes "HH:MM" (24h) into the hidden input and fires "change".
 function mountTimePicker(box, input) {
-  let open = false;
+  const pad = (n) => String(n).padStart(2, '0');
+  const hhmm = (t) => `${pad(t.h)}:${pad(t.m)}`;
   const parse = () => { const m = /^(\d\d):(\d\d)$/.exec(input.value || ''); return m ? { h: +m[1], m: +m[2] } : null; };
-  const set = (h, m) => { input.value = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`; input.dispatchEvent(new Event('change')); };
-  const QUICK = [[9, 0], [10, 0], [12, 0], [14, 0], [16, 0], [18, 0]];
-  let anim = false;
-  const draw = () => {
-    const v = parse();
-    const h12 = v ? (v.h % 12 || 12) : null, pm = v ? v.h >= 12 : (new Date().getHours() >= 12), min = v ? v.m : null;
-    box.innerHTML = `<div class="tp">
-      <button type="button" class="tp-btn ${v ? 'set' : ''}" aria-expanded="${open}" aria-haspopup="dialog">${icon.clock(16)}<span>${v ? esc(fmtTime(input.value)) : 'Add a time'}</span>${v ? `<span class="tp-x" data-tp-clear role="button" aria-label="Clear time" title="Clear time">${icon.x(13)}</span>` : ''}</button>
-      ${open ? `<div class="tp-pop ${anim ? 'anim' : ''}" role="dialog" aria-label="Pick a time" tabindex="-1">
-        <div class="tp-sec">Quick pick</div>
-        <div class="tp-quick">
-          <button type="button" data-in="30">In 30 min</button><button type="button" data-in="60">In 1 hour</button>
-          ${QUICK.map(([h, m]) => `<button type="button" data-q="${h}:${m}" class="${v && v.h === h && v.m === m ? 'on' : ''}">${esc(fmtTime(`${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`))}</button>`).join('')}
-        </div>
-        <div class="tp-cols">
-          <div><div class="tp-sec">Hour</div><div class="tp-grid">${[12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((h) => `<button type="button" data-h="${h}" class="${h === h12 ? 'on' : ''}">${h}</button>`).join('')}</div></div>
-          <div><div class="tp-sec">Minute</div><div class="tp-grid">${[0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55].map((m) => `<button type="button" data-m="${m}" class="${m === min ? 'on' : ''}">:${String(m).padStart(2, '0')}</button>`).join('')}</div></div>
-          <div><div class="tp-sec">&nbsp;</div><div class="tp-ampm"><button type="button" data-ap="am" class="${v && !pm ? 'on' : ''}">AM</button><button type="button" data-ap="pm" class="${v && pm ? 'on' : ''}">PM</button></div></div>
-        </div>
-        <div class="tp-foot"><span class="small muted">${v ? 'Due at ' + esc(fmtTime(input.value)) : 'Pick an hour to start'}</span><button type="button" class="btn primary sm" data-tp-done>Done</button></div>
-      </div>` : ''}
-    </div>`;
-    const cur = () => parse() || { h: pm ? 12 : 9, m: 0 };
-    $('.tp-btn', box).addEventListener('click', (e) => {
-      if (e.target.closest('[data-tp-clear]')) { input.value = ''; input.dispatchEvent(new Event('change')); open = false; draw(); return; }
-      open = !open; anim = open; draw(); anim = false;
-    });
-    $$('[data-in]', box).forEach((b) => b.addEventListener('click', () => {
-      const d = new Date(Date.now() + Number(b.dataset.in) * 60e3);
-      let m = Math.ceil(d.getMinutes() / 5) * 5, h = d.getHours(); if (m === 60) { m = 0; h = (h + 1) % 24; }
-      set(h, m); open = false; draw();
-    }));
-    $$('[data-q]', box).forEach((b) => b.addEventListener('click', () => { const [h, m] = b.dataset.q.split(':').map(Number); set(h, m); open = false; draw(); }));
-    $$('[data-h]', box).forEach((b) => b.addEventListener('click', () => {
-      const c = cur(); const isPm = parse() ? c.h >= 12 : pm; const h = Number(b.dataset.h) % 12 + (isPm ? 12 : 0);
-      set(h, c.m); draw();
-    }));
-    $$('[data-m]', box).forEach((b) => b.addEventListener('click', () => { const c = cur(); set(c.h, Number(b.dataset.m)); draw(); }));
-    $$('[data-ap]', box).forEach((b) => b.addEventListener('click', () => { const c = cur(); const h = c.h % 12 + (b.dataset.ap === 'pm' ? 12 : 0); set(h, c.m); draw(); }));
-    $('[data-tp-done]', box)?.addEventListener('click', () => { open = false; draw(); $('.tp-btn', box).focus(); });
-    if (open && !box.contains(document.activeElement)) $('.tp-pop', box).focus({ preventScroll: true });
+  const set = (t) => { input.value = t ? hhmm(t) : ''; input.dispatchEvent(new Event('change')); };
+  const STEPS = Array.from({ length: 96 }, (_, i) => ({ h: (i / 4) | 0, m: (i % 4) * 15 }));
+  let open = false, active = null; // active = highlighted time in the list
+
+  box.innerHTML = `<div class="tp">
+    <div class="tp-btn">${icon.clock(16)}<input class="tp-in" type="text" inputmode="text" autocomplete="off" spellcheck="false" placeholder="Add a time" aria-label="Time" role="combobox" aria-expanded="false" aria-autocomplete="list"><button type="button" class="tp-x" data-tp-clear aria-label="Clear time" title="Clear time">${icon.x(13)}</button></div>
+  </div>`;
+  const wrap = $('.tp', box), btn = $('.tp-btn', box), tin = $('.tp-in', box), clr = $('[data-tp-clear]', box);
+  const showValue = () => { const v = parse(); tin.value = v ? fmtTime(hhmm(v)) : ''; btn.classList.toggle('set', !!v); clr.hidden = !v; };
+
+  const rows = () => {
+    const list = STEPS.slice(), a = active;
+    if (a && a.m % 15) list.splice(list.findIndex((t) => t.h * 60 + t.m > a.h * 60 + a.m), 0, a);
+    return list;
   };
-  input.addEventListener('change', () => { if (!box.contains(document.activeElement) || !open) draw(); });
-  document.addEventListener('mousedown', (e) => { if (open && box.isConnected && !box.contains(e.target)) { open = false; draw(); } });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && open && box.isConnected) { e.stopImmediatePropagation(); e.preventDefault(); open = false; draw(); $('.tp-btn', box).focus(); } }, true);
-  draw();
+  const drawList = (scroll) => {
+    const pop = $('.tp-pop', wrap); if (!pop) return;
+    const cur = parse(), a = active;
+    $('.tp-list', pop).innerHTML = rows().map((t) => {
+      const on = cur && cur.h === t.h && cur.m === t.m, act = a && a.h === t.h && a.m === t.m;
+      return `<div class="tp-row ${on ? 'on' : ''} ${act ? 'act' : ''}" role="option" aria-selected="${on}" data-t="${hhmm(t)}"><span>${esc(fmtTime(hhmm(t)))}</span>${on ? icon.check(14) : ''}</div>`;
+    }).join('');
+    if (scroll) {
+      const el = $('.tp-row.act', pop) || $('.tp-row.on', pop);
+      const list = $('.tp-list', pop);
+      if (el) list.scrollTop = el.offsetTop - list.clientHeight / 2 + el.offsetHeight / 2;
+    }
+  };
+  const near = () => { const d = new Date(); let mins = Math.ceil((d.getHours() * 60 + d.getMinutes()) / 15) * 15 % 1440; return { h: (mins / 60) | 0, m: mins % 60 }; };
+  const openPop = () => {
+    if (open) return; open = true;
+    active = parse() || near();
+    tin.setAttribute('aria-expanded', 'true');
+    wrap.insertAdjacentHTML('beforeend', `<div class="tp-pop anim" role="listbox" aria-label="Pick a time">
+      <div class="tp-quick"><button type="button" data-in="30">In 30 min</button><button type="button" data-in="60">In 1 hour</button><button type="button" data-q="18:00">End of day</button></div>
+      <div class="tp-hint">Or type any time, like 9a, 230p or 14:30</div>
+      <div class="tp-list"></div>
+    </div>`);
+    const pop = $('.tp-pop', wrap);
+    pop.addEventListener('mousedown', (e) => e.preventDefault()); // keep focus in the field
+    pop.addEventListener('click', (e) => {
+      const q = e.target.closest('[data-in],[data-q],[data-t]'); if (!q) return;
+      let t;
+      if (q.dataset.in) {
+        const d = new Date(Date.now() + Number(q.dataset.in) * 60e3);
+        let m = Math.ceil(d.getMinutes() / 5) * 5, h = d.getHours(); if (m === 60) { m = 0; h = (h + 1) % 24; }
+        t = { h, m };
+      } else { const [h, m] = (q.dataset.q || q.dataset.t).split(':').map(Number); t = { h, m }; }
+      set(t); closePop(); showValue();
+    });
+    drawList(true);
+    requestAnimationFrame(() => pop.isConnected && pop.scrollIntoView({ block: 'nearest' }));
+  };
+  const closePop = () => { open = false; active = null; tin.setAttribute('aria-expanded', 'false'); $('.tp-pop', wrap)?.remove(); };
+  const commitTyped = () => {
+    const txt = tin.value.trim();
+    if (!txt) { if (parse()) set(null); }
+    else { const t = parseTimeText(txt); if (t) set(t); }
+    showValue();
+  };
+
+  let selOnUp = false;
+  tin.addEventListener('focus', () => { openPop(); tin.select(); selOnUp = true; });
+  tin.addEventListener('mouseup', (e) => { if (selOnUp) { e.preventDefault(); selOnUp = false; } });
+  tin.addEventListener('click', () => openPop());
+  tin.addEventListener('input', () => {
+    selOnUp = false; openPop();
+    const t = parseTimeText(tin.value);
+    if (t) { active = t; drawList(true); }
+  });
+  tin.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const typed = parseTimeText(tin.value);
+      if (typed || !tin.value.trim()) commitTyped(); else if (active) { set(active); showValue(); }
+      closePop();
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault(); openPop();
+      const list = rows(); let i = active ? list.findIndex((t) => t.h === active.h && t.m === active.m) : -1;
+      i = Math.max(0, Math.min(list.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)));
+      active = list[i]; tin.value = fmtTime(hhmm(active)); drawList(true);
+    } else if (e.key === 'Tab') { commitTyped(); closePop(); }
+  });
+  tin.addEventListener('blur', () => { if (open) { commitTyped(); closePop(); } });
+  clr.addEventListener('mousedown', (e) => e.preventDefault());
+  clr.addEventListener('click', () => { set(null); closePop(); showValue(); });
+  btn.addEventListener('mousedown', (e) => { if (e.target === btn || e.target.closest('svg') && !e.target.closest('.tp-x')) { e.preventDefault(); tin.focus(); } });
+  input.addEventListener('change', () => { if (document.activeElement !== tin) showValue(); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && open && box.isConnected) { e.stopImmediatePropagation(); e.preventDefault(); closePop(); showValue(); tin.select(); }
+  }, true);
+  showValue();
 }
 
 let reminderTimer = null;

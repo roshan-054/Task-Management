@@ -519,7 +519,9 @@ export class LocalAdapter {
     do {
       if (t.repeat === 'daily') d.setDate(d.getDate() + 1);
       else if (t.repeat === 'weekdays') d.setDate(d.getDate() + ({ 5: 3, 6: 2 }[d.getDay()] || 1));
-      else if (t.repeat === 'weekly') d.setDate(d.getDate() + 7);
+      else if (t.repeat === 'weekly' && t.repeat_days && t.repeat_days.length) {
+        do d.setDate(d.getDate() + 1); while (!t.repeat_days.map(Number).includes(d.getDay() || 7));
+      } else if (t.repeat === 'weekly') d.setDate(d.getDate() + 7);
       else d.setMonth(d.getMonth() + 1);
     } while (iso(d) <= today);
     const n = { ...clone(t), id: uid(), status: 'not_started', due_date: t.due_date ? iso(d) : null, created_at: now(), updated_at: now(),

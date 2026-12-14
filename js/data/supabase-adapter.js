@@ -6,6 +6,10 @@ function unwrap({ data, error }) {
   if (error) throw new Error(error.message);
   return data;
 }
+function unwrapTask(res) {
+  if (res.error && /repeat_days/.test(res.error.message)) throw new Error('To pick repeat days, run supabase/migrations/019_repeat_days.sql in Supabase first.');
+  return unwrap(res);
+}
 
 export class SupabaseAdapter {
   constructor(url, key) {
@@ -139,10 +143,10 @@ export class SupabaseAdapter {
     return unwrap(await this.sb.from('tasks').select('*').order('created_at', { ascending: false }));
   }
   async createTask(task) {
-    return unwrap(await this.sb.from('tasks').insert(task).select().single());
+    return unwrapTask(await this.sb.from('tasks').insert(task).select().single());
   }
   async updateTask(id, patch) {
-    return unwrap(await this.sb.from('tasks').update(patch).eq('id', id).select().single());
+    return unwrapTask(await this.sb.from('tasks').update(patch).eq('id', id).select().single());
   }
   async deleteTask(id) {
     unwrap(await this.sb.from('tasks').delete().eq('id', id));
