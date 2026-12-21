@@ -659,14 +659,14 @@ function onRealtime(msg) {
 function navItems() {
   const items = [
     { hash: '#/notifications', label: 'Notifications', ic: icon.bell, count: () => state.notifications.filter((n) => !n.read).length, alert: true },
-    { hash: '#/tasks', label: 'My Tasks', ic: icon.check, count: () => myTasks().filter((t) => t.status !== 'completed').length },
+    { hash: '#/tasks', label: 'My Tasks', ic: icon.check, count: () => dueNow(myTasks()).filter((t) => t.status !== 'completed').length },
     { hash: '#/waiting', label: 'Waiting on Me', ic: icon.at, count: () => waitingOnMe().length },
     { hash: '#/calendar', label: 'Calendar', ic: icon.cal },
   ];
   const personal = [{ section: 'Personal' },
     { hash: '#/todo', label: 'To-do', ic: icon.list, count: () => state.todos.filter((t) => !t.done && !t.pending).length },
     { hash: '#/notes', label: 'Notes', ic: icon.note }];
-  if (isManager()) items.push({ hash: '#/assigned', label: 'Assigned by Me', ic: icon.send, count: () => assignedByMe().filter((t) => t.status !== 'completed').length });
+  if (isManager()) items.push({ hash: '#/assigned', label: 'Assigned by Me', ic: icon.send, count: () => dueNow(assignedByMe()).filter((t) => t.status !== 'completed').length });
   if (isAdmin()) items.push({ hash: '#/all', label: 'All Tasks', ic: icon.stack });
   items.push(...personal);
   items.push({ section: 'Performance' });
@@ -680,6 +680,10 @@ function navItems() {
 const remarksFor = (taskId) => state.remarks.filter((r) => r.task_id === taskId);
 const openBlockers = (taskId) => state.remarks.filter((r) => r.task_id === taskId && r.kind === 'blocker' && !r.resolved_at);
 const waitingOnMe = () => state.tasks.filter((t) => t.status !== 'completed' && openBlockers(t.id).some((r) => r.tagged.includes(state.me.id)));
+// A repeating task waits off the task pages until the day it's due (overdue ones stay).
+// The Calendar still shows it on its date.
+const isUpcomingRepeat = (t) => !!t.repeat && t.status !== 'completed' && !!t.due_date && t.due_date > localToday();
+const dueNow = (ts) => ts.filter((t) => !isUpcomingRepeat(t));
 const myTasks = () => state.tasks.filter((t) => t.assigned_to === state.me.id || isAttendee(t));
 const assignedByMe = () => state.tasks.filter((t) => t.created_by === state.me.id && t.assigned_to !== state.me.id);
 
@@ -927,6 +931,10 @@ window.addEventListener('hashchange', route);
 //  Task views
 // =====================================================================
 function viewTasks() {
+  const all = pageTasks();
+  return state.showUpcomingRepeats ? all : dueNow(all);
+}
+function pageTasks() {
   const h = location.hash;
   if (h === '#/assigned') return assignedByMe();
   if (h === '#/all') return state.tasks;
@@ -954,6 +962,7 @@ function renderTaskView() {
   const f = state.filter;
   const mode = getViewMode();
   const base = viewTasks();
+  const upcomingN = pageTasks().filter(isUpcomingRepeat).length;
   const q = f.q.trim().toLowerCase();
   const searched = q ? base.filter((t) => [t.title, t.description, person(t.assigned_to).full_name, person(t.created_by).full_name, platformOf(t.platform_id)?.name, isMeeting(t) ? 'meeting ' + attendeesOf(t).map((p) => p.full_name).join(' ') : '']
     .some((s) => (s || '').toLowerCase().includes(q))) : base;
@@ -1051,6 +1060,7 @@ function renderTaskView() {
         ${platChoices.map((pl) => `<option value="${esc(pl.id)}" ${f.platform === pl.id ? 'selected' : ''}>${esc(pl.name)}${multiDept ? ` · ${esc(deptName(pl.department_id))}` : ''}${pl.archived ? ' (removed)' : ''}</option>`).join('')}
         <option value="none" ${f.platform === 'none' ? 'selected' : ''}>No platform</option>
       </select>` : ''}
+      ${upcomingN ? `<button class="btn ghost sm up-rep ${state.showUpcomingRepeats ? 'is-on' : ''}" id="f-uprep" type="button" title="Repeating tasks show up here on the day they're due. They're always on the Calendar.">${icon.repeat(14)} ${state.showUpcomingRepeats ? 'Hide upcoming repeats' : `${upcomingN} upcoming repeat${upcomingN === 1 ? '' : 's'}`}</button>` : ''}
       ${filtersActive() ? `<button class="btn ghost sm clear-filters" id="f-clear" type="button">${icon.x(14)} Clear filters</button>` : ''}
       <select class="select" id="f-sort" aria-label="Sort">
         <option value="due" ${f.sort === 'due' ? 'selected' : ''}>Sort by due date</option>
@@ -1085,6 +1095,7 @@ function renderTaskView() {
   }));
   $('#f-plat')?.addEventListener('change', (e) => { f.platform = e.target.value; renderTaskView(); });
   $('#f-clear')?.addEventListener('click', clearFilters);
+  $('#f-uprep')?.addEventListener('click', () => { state.showUpcomingRepeats = !state.showUpcomingRepeats; renderTaskView(); });
   $('#empty-clear')?.addEventListener('click', clearFilters);
   $$('.tcard').forEach((el) => {
     el.addEventListener('click', (e) => { if (!e.target.closest('select, a, button')) openTask(byId(state.tasks, el.dataset.id)); });
@@ -1340,7 +1351,9 @@ async function changeStatus(id, status) {
     const updated = await store.updateTask(id, { status });
     Object.assign(t, updated);
     if (status === 'completed') await completeLinkedTodos(id);
-    if (status === 'completed' && t.repeat) { try { state.tasks = await store.listTasks(); } catch {} toast('Next one created', `"${t.title}" repeats ${repeatLong(t).toLowerCase()}.`, 'blue', icon.repeat); }
+    if (status === 'completed' && t.repeat) { try { state.tasks = await store.listTasks(); } catch {}
+      const next = state.tasks.find((x) => x.id !== t.id && x.title === t.title && x.repeat && x.status !== 'completed' && x.assigned_to === t.assigned_to && x.due_date && x.due_date > (t.due_date || ''));
+      toast('Next one created', `"${t.title}" repeats ${repeatLong(t).toLowerCase()}.${next && isUpcomingRepeat(next) ? ` It will show up on ${fmtDate(next.due_date)}, and it's on the Calendar now.` : ''}`, 'blue', icon.repeat); }
     if (status === 'completed') toast('Nice work', isMeeting(t) && attendeesOf(t).length ? 'Everyone in the meeting has been notified.' : t.created_by !== state.me.id ? `${person(t.created_by).full_name} has been notified.` : isMeeting(t) ? 'Meeting marked as done.' : 'Task completed.', 'green', icon.check);
   } catch (e) { t.status = prev; fail(e); }
   if (/^#\/(tasks|assigned|all|waiting)/.test(location.hash)) renderTaskView();
@@ -1901,8 +1914,9 @@ function openTaskEditor(t = null, prefill = {}, opts = {}) {
           if (!byId(state.tasks, n.id)) state.tasks.unshift(n);
           await rem.save(n);
           const a = person(n.assigned_to);
-          if (isMeeting(n)) { toast('Meeting created', `Added to the list of ${namesLine(attendeesOf(n))}.`, 'green', icon.people); closeSheet(); route(); return; }
-          toast('Task created', n.assigned_to === state.me.id ? 'Added to your list.' : `Assigned to ${a.full_name}.`, 'green', icon.check);
+          const later = isUpcomingRepeat(n) ? ` It shows in the list from ${fmtDate(n.due_date)}, and on the Calendar now.` : '';
+          if (isMeeting(n)) { toast('Meeting created', `Added to the list of ${namesLine(attendeesOf(n))}.${later}`, 'green', icon.people); closeSheet(); route(); return; }
+          toast('Task created', (n.assigned_to === state.me.id ? (later ? 'Repeats are added to your list on the day they\'re due.' : 'Added to your list.') : `Assigned to ${a.full_name}.`) + later, 'green', icon.check);
           if (n.assigned_to !== state.me.id && location.hash === '#/tasks') { location.hash = '#/assigned'; closeSheet(); return; }
         }
         closeSheet(); route();

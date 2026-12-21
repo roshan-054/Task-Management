@@ -1962,3 +1962,6 @@ a.dept-title:hover h3 { text-decoration: underline; text-underline-offset: 3px; 
 .tcard-when .foot-icons { gap: 8px; }
 .tcard-when .foot-icons .rem-count, .tcard-when .foot-icons .remark-count { font-size: 11.5px; }
 .tcard .blocker { margin: 0; }
+/* Upcoming repeats toggle: repeating tasks wait off the list until their day */
+.up-rep { color: var(--text-2); }
+.up-rep.is-on { color: var(--accent); }
