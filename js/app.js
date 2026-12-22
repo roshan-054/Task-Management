@@ -745,14 +745,14 @@ function onRealtime(msg) {
 function navItems() {
   const items = [
     { hash: '#/notifications', label: 'Notifications', ic: icon.bell, count: () => state.notifications.filter((n) => !n.read).length, alert: true },
-    { hash: '#/tasks', label: 'My Tasks', ic: icon.check, count: () => dueNow(myTaskList()).filter((t) => t.status !== 'completed').length },
+    { hash: '#/tasks', label: 'My Tasks', ic: icon.check, count: () => shownNow(myTaskList()).filter((t) => t.status !== 'completed').length },
     { hash: '#/waiting', label: 'Waiting on Me', ic: icon.at, count: () => waitingOnMe().length },
     { hash: '#/calendar', label: 'Calendar', ic: icon.cal },
   ];
   const personal = [{ section: 'Personal' },
     { hash: '#/todo', label: 'To-do', ic: icon.list, count: () => state.todos.filter((t) => !t.done && !t.pending).length },
     { hash: '#/notes', label: 'Notes', ic: icon.note }];
-  if (isManager()) items.push({ hash: '#/assigned', label: 'Assigned by Me', ic: icon.send, count: () => dueNow(assignedByMe()).filter((t) => t.status !== 'completed').length });
+  if (isManager()) items.push({ hash: '#/assigned', label: 'Assigned by Me', ic: icon.send, count: () => shownNow(assignedByMe()).filter((t) => t.status !== 'completed').length });
   if (isAdmin()) items.push({ hash: '#/all', label: 'All Tasks', ic: icon.stack });
   if (projectsReady()) items.push({ hash: '#/projects', label: 'Projects', ic: icon.plan });
   items.push(...personal);
@@ -771,9 +771,11 @@ const waitingOnMe = () => state.tasks.filter((t) => t.status !== 'completed' && 
 // The Calendar still shows it on its date.
 const isUpcomingRepeat = (t) => !!t.repeat && t.status !== 'completed' && !!t.due_date && t.due_date > localToday();
 const dueNow = (ts) => ts.filter((t) => !isUpcomingRepeat(t));
+// What the task pages show. The menu counts and the "Your week" card use it too, so the numbers always agree.
+const shownNow = (ts) => state.showUpcomingRepeats ? ts : dueNow(ts);
 const myTasks = () => state.tasks.filter((t) => (t.assigned_to === state.me.id || isAttendee(t)) && !hasSubs(t));
 // Project tasks of mine that are split into sub-tasks. My Tasks lists them too, with status and dates
-// worked out from the sub-tasks. They stay out of counts of finished work (the sub-tasks are counted there).
+// worked out from the sub-tasks. They stay out of KPI and Reports (the sub-tasks are counted there).
 const myHeadings = () => state.tasks.filter((t) => t.assigned_to === state.me.id && hasSubs(t)).map(headingView);
 const myTaskList = () => [...myTasks(), ...myHeadings()];
 const assignedByMe = () => state.tasks.filter((t) => t.created_by === state.me.id && t.assigned_to !== state.me.id && !hasSubs(t));
@@ -887,7 +889,7 @@ function updateCounts() {
 function renderWeekCard() {
   const el = $('#week-card'); if (!el) return;
   const mon = isoOf(mondayOf(new Date())), sun = isoOf(addDays(mondayOf(new Date()), 6));
-  const mine = myTasks();
+  const mine = shownNow(myTaskList());
   const done = mine.filter((t) => t.status === 'completed' && t.completed_at && localDay(t.completed_at) >= mon).length;
   const due = mine.filter((t) => t.status !== 'completed' && t.due_date && t.due_date <= sun).length;
   const all = done + due, n = Math.min(all, 12), on = all ? Math.round((done / all) * n) : 0;
@@ -1000,8 +1002,7 @@ window.addEventListener('hashchange', route);
 //  Task views
 // =====================================================================
 function viewTasks() {
-  const all = pageTasks();
-  return state.showUpcomingRepeats ? all : dueNow(all);
+  return shownNow(pageTasks());
 }
 function pageTasks() {
   const h = location.hash;
@@ -1200,7 +1201,7 @@ function bindTaskView(f) {
   // List headers sort too: click to sort by that column, click again to go back to due date.
   $$('[data-lv-sort]').forEach((b) => b.addEventListener('click', () => { f.sort = f.sort === b.dataset.lvSort && f.sort !== 'due' ? 'due' : b.dataset.lvSort; redraw(); }));
   ['#f-clear', '#f-clear2', '#empty-clear'].forEach((s) => $(s)?.addEventListener('click', clearFilters));
-  $('#f-uprep')?.addEventListener('change', (e) => { state.showUpcomingRepeats = e.target.checked; redraw(); });
+  $('#f-uprep')?.addEventListener('change', (e) => { state.showUpcomingRepeats = e.target.checked; redraw(); updateCounts(); });
   $('#empty-new')?.addEventListener('click', () => openTaskEditor());
   $$('[data-reply]').forEach((b) => b.addEventListener('click', () => { openTask(byId(state.tasks, b.dataset.reply)); setTimeout(() => $('.overlay [data-r-body]')?.focus(), 120); }));
   $$('[data-resolve]').forEach((b) => b.addEventListener('click', async () => {
