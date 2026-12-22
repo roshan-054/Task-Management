@@ -393,7 +393,7 @@ function openDatePop(anchor, { from = '', to = '', range = false, clear = false,
   const draw = () => {
     m.innerHTML = `<div class="dp-head"><button type="button" class="icon-btn" data-mv="-1" aria-label="Previous month">${icon.chevL(18)}</button><b>${esc(monthName(month))}</b><button type="button" class="icon-btn" data-mv="1" aria-label="Next month">${icon.chevR(18)}</button></div>
       ${monthGrid(month, from, to)}
-      ${range ? `<div class="dp-foot"><span>${from ? `<b>${esc(spanLabel(from, to))}</b>${to ? `, ${daysBetween(from, to)} day${from === to ? '' : 's'}` : ''}` : 'Click the first day, then the last'}</span><button type="button" class="btn primary" data-ok ${from ? '' : 'disabled'}>Done</button></div>`
+      ${range ? `<div class="dp-foot"><span>${from ? `<b>${esc(spanLabel(from, to))}</b>${to ? `, ${daysBetween(from, to)} day${from === to ? '' : 's'}` : ''}` : 'Click the first day, then the last'}</span>${clear && from ? '<button type="button" class="btn ghost" data-none>No date</button>' : ''}<button type="button" class="btn primary" data-ok ${from ? '' : 'disabled'}>Done</button></div>`
         : `<div class="dp-foot"><button type="button" class="btn ghost" data-today>Today</button>${clear && from ? '<button type="button" class="btn ghost" data-none>No date</button>' : ''}</div>`}`;
   };
   m.addEventListener('click', (e) => {
@@ -1583,9 +1583,8 @@ function openTask(t) {
           ${pl ? detailRow('Platform', `<span class="pill tone-gray">${icon.tag(13)}${esc(pl.name)}</span>`) : ''}
           ${proj ? detailRow('Project', `<a class="pill tone-purple" href="#/projects/${esc(proj.id)}" data-close-go>${icon.plan(13)}${esc(proj.name)}</a>`) : ''}
           ${parent ? detailRow('Part of', esc(parent.title)) : ''}
-          ${t.start_date ? detailRow('Starts', esc(fmtDate(t.start_date))) : ''}
+          <div data-dates-slot></div>
           ${t.started_at ? detailRow('Started', esc(fmtDate(localDay(t.started_at)))) : ''}
-          ${detailRow(isMeeting(t) ? 'When' : 'Due', dueChip({ ...t, status: 'open' }))}
           ${t.repeat && REPEATS[t.repeat] ? detailRow('Repeats', esc(repeatLong(t))) : ''}
           ${t.completed_at && t.status === 'completed' ? detailRow('Finished', `<span class="fin">${icon.check(14)}${esc(fmtDate(localDay(t.completed_at)))}</span>`) : ''}
           ${t.status === 'completed' || !state.remindersReady ? '' : `<details class="td-rem"><summary><span>Reminder</span><div data-rem-label>${rem ? esc(fmtWhen(rem.remind_at)) : 'None set'}</div>${icon.chev(16)}</summary><div data-reminders></div></details>`}
@@ -1605,12 +1604,41 @@ function openTask(t) {
     ov._redraw = () => {
       const x = live(), s = statusOf(x.status);
       if ($('[data-st-slot]', ov)) $('[data-st-slot]', ov).innerHTML = canChangeStatus(x) ? statusSelect(x) : `<span class="st-pick is-static tone-${s.tone}">${statusIcon[s.id](15)}<span>${s.label}</span></span>`;
+      drawDates(x);
       renderRemarks(x, ov); loadHistory(x, ov);
+    };
+    // Dates: people who can edit the task change them here. Project tasks have a first and last day,
+    // other tasks a due day. A task with sub-tasks takes its dates from them.
+    const drawDates = (x) => {
+      const range = !!proj, own = subs.length ? headingView(x) : x, can = edit && !subs.length;
+      const when = own.start_date && own.start_date !== own.due_date ? esc(spanLabel(own.start_date, own.due_date || own.start_date)) : '';
+      const chip = dueChip({ ...own, status: 'open' }), late = own.status !== 'completed' && dueInfo(own)?.state === 'overdue';
+      const show = range && when ? `<span>${when}</span>${late ? chip : ''}` : chip;
+      $('[data-dates-slot]', ov).innerHTML = (!range && x.start_date ? detailRow('Starts', esc(fmtDate(x.start_date))) : '')
+        + detailRow(isMeeting(x) ? 'When' : range ? 'Dates' : 'Due', can ? `<button type="button" class="td-date" data-td-date aria-haspopup="dialog" aria-label="Change ${range ? 'dates' : 'date'}" title="Change ${range ? 'dates' : 'date'}">${x.due_date || x.start_date ? show : '<span>Set date</span>'}${icon.pencil(14)}</button>` : show);
+      $('[data-td-date]', ov)?.addEventListener('click', (e) => {
+        const c = live();
+        openDatePop(e.currentTarget, { from: (range && c.start_date) || c.due_date || '', to: c.due_date || c.start_date || '', range, clear: !c.repeat && !isMeeting(c), onDone: (a, b) => {
+          const rd = repeatDays(c), due = rd && b ? nextOnDays(b, rd) : b;   // weekly repeats stay on their weekdays
+          saveDates(c, { due_date: due || null, ...(range ? { start_date: a || null } : c.start_date && due && c.start_date > due ? { start_date: due } : {}), ...(!due && c.due_time ? { due_time: null } : {}) });
+        } });
+      });
+    };
+    const saveDates = async (c, patch) => {
+      if (Object.keys(patch).every((k) => (patch[k] || null) === (c[k] || null))) return;
+      try {
+        Object.assign(c, await store.updateTask(c.id, patch));
+        const mine = reminderSelection(c.id, state.me.id);   // "1 hour before" moves along with the date
+        if (state.remindersReady && mine.offsets.size && c.due_date) await syncReminders(c, state.me.id, mine);
+        toast('Date saved', '', 'green', icon.check, { ms: 3000 });
+      } catch (ex) { fail(ex); }
+      if (ov.isConnected) { drawDates(live()); loadHistory(live(), ov); reminders?.redraw(); $('[data-td-date]', ov)?.focus(); }
+      route();
     };
     ov._redraw();
     bindTodoButton(t, ov);
     const rb = $('[data-reminders]', ov);
-    if (rb) mountReminders(rb, { task: t, getDue: () => ({ date: t.due_date, time: t.due_time }), live: true });
+    const reminders = rb && mountReminders(rb, { task: t, getDue: () => ({ date: live().due_date, time: live().due_time }), live: true });
     $('[data-close-go]', ov)?.addEventListener('click', () => closeSheet());
     $('[data-td-dup]', ov).addEventListener('click', () => duplicateTask(live()));
     $('[data-td-edit]', ov)?.addEventListener('click', () => openTaskEditor(live()));
