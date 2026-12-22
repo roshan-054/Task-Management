@@ -152,6 +152,24 @@ export class SupabaseAdapter {
     unwrap(await this.sb.from('tasks').delete().eq('id', id));
   }
 
+  // ---------- projects (migration 022) ----------
+  // Returns null when the database has not been updated yet, which hides Projects in the app.
+  async listProjects() {
+    const { data, error } = await this.sb.from('projects').select('*').order('created_at', { ascending: false });
+    if (error) { console.warn('projects:', error.message); return null; }
+    return data;
+  }
+  // { name, lead_id, start_date, end_date, tasks: [{ title, assigned_to, start_date, due_date, subs: [...] }] } → id
+  async createProject(project) { return unwrap(await this.sb.rpc('create_project', { p: project })); }
+  async updateProject(id, patch) { return unwrap(await this.sb.from('projects').update(patch).eq('id', id).select().single()); }
+  async deleteProject(id) { unwrap(await this.sb.from('projects').delete().eq('id', id)); }
+  // Dates and status of the team's work, without titles. Null when not available yet.
+  async teamWorkload() {
+    const { data, error } = await this.sb.rpc('team_workload');
+    if (error) { console.warn('team_workload:', error.message); return null; }
+    return data;
+  }
+
   // ---------- admin settings & bulk import (migration 016) ----------
   // Returns null when the database has not been updated yet.
   async listSettings() {
@@ -294,6 +312,8 @@ export class SupabaseAdapter {
         () => cb({ kind: 'task' }))
       .on('postgres_changes', { event: '*', schema: 'public', table: 'platforms' },
         () => cb({ kind: 'directory' }))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'projects' },
+        () => cb({ kind: 'project' }))
       .subscribe();
     return () => { this.sb.removeChannel(this.channel); this.channel = null; };
   }

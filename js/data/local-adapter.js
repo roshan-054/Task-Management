@@ -115,6 +115,7 @@ export class LocalAdapter {
     db.todo_lists ||= [];
     db.reminders ||= [];
     db.notes ||= [];
+    db.projects ||= [];
     if (!db.platforms) {   // demo data saved before platforms existed
       const ops = db.departments.find((d) => d.name === 'Operations') || db.departments[0];
       db.platforms = ops ? ['Amazon', 'Custom', 'Other'].map((name) => ({ id: uid(), department_id: ops.id, name, archived: false, created_at: now() })) : [];
@@ -335,8 +336,79 @@ export class LocalAdapter {
   // ---------- tasks ----------
   canSee(me, t, db = this.db) {
     return t.assigned_to === me.id || t.created_by === me.id || me.role === 'admin' || (t.attendees || []).includes(me.id)
-      || (db.task_remarks || []).some((r) => r.task_id === t.id && r.tagged.includes(me.id));
+      || (db.task_remarks || []).some((r) => r.task_id === t.id && r.tagged.includes(me.id))
+      || (!!t.project_id && this.canSeeProject(db, me, t.project_id));
   }
+  // ---------- projects (mirrors migrations/022_projects.sql) ----------
+  canPlanProject(db, me, id) {
+    const p = db.projects.find((x) => x.id === id);
+    return !!p && (p.lead_id === me.id || p.created_by === me.id || me.role === 'admin');
+  }
+  canSeeProject(db, me, id) { return this.canPlanProject(db, me, id) || db.tasks.some((t) => t.project_id === id && t.assigned_to === me.id); }
+  checkProject(db, p) {
+    p.name = String(p.name || '').trim();
+    if (!p.name || p.name.length > 120) throw new Error('Give the project a name (up to 120 characters).');
+    if (!db.profiles.some((x) => x.id === p.lead_id && x.active)) throw new Error('Choose an active person to lead the project.');
+    if (p.start_date && p.end_date && p.start_date > p.end_date) throw new Error('The project cannot end before it starts.');
+  }
+  // One level of sub-tasks, always inside the same project; no meetings and no repeats.
+  checkProjectTask(db, t) {
+    if (t.project_id) {
+      if (t.task_type === 'meeting') throw new Error('A meeting cannot be part of a project.');
+      t.repeat = null;
+      if (t.start_date && t.due_date && t.start_date > t.due_date) t.start_date = t.due_date;
+    }
+    if (t.parent_id) {
+      const par = db.tasks.find((x) => x.id === t.parent_id);
+      if (!par || !par.project_id || par.project_id !== t.project_id || par.parent_id || par.id === t.id) throw new Error('A sub-task must belong to a task in the same project.');
+      if (t.id && db.tasks.some((x) => x.parent_id === t.id)) throw new Error('A task that has sub-tasks cannot become a sub-task.');
+    }
+  }
+  async listProjects() {
+    const db = this.db; const me = this.me(db);
+    return clone(db.projects.filter((p) => this.canSeeProject(db, me, p.id))).sort((a, b) => b.created_at.localeCompare(a.created_at));
+  }
+  async createProject({ tasks = [], ...input }) {
+    const db = this.db; const me = this.me(db);
+    if (!['admin', 'manager'].includes(me.role)) throw new Error('Only managers and admins can add projects.');
+    const p = { id: uid(), name: input.name, lead_id: input.lead_id || me.id, start_date: input.start_date || null, end_date: input.end_date || null,
+      finished_at: null, created_by: me.id, created_at: now(), updated_at: now() };
+    this.checkProject(db, p); db.projects.push(p);
+    let n = 0;   // keeps the order the tasks were typed in
+    const add = (x, parent_id) => {
+      const t = { id: uid(), title: String(x.title || '').trim(), description: '', status: 'not_started', priority: 'medium', start_date: x.start_date || null, due_date: x.due_date || null, links: [],
+        task_type: 'task', attendees: [], project_id: p.id, parent_id, assigned_to: x.assigned_to, created_by: me.id, created_at: new Date(Date.now() + n++).toISOString(), updated_at: now(), completed_at: null };
+      if (!t.title) throw new Error('Give every task a title.');
+      this.checkProjectTask(db, t); db.tasks.push(t);
+      db.task_events.push({ id: uid(), task_id: t.id, changed_by: me.id, from_status: null, to_status: t.status, created_at: now() });
+      return t.id;
+    };
+    tasks.forEach((t) => { const id = add(t, null); (t.subs || []).forEach((s) => add(s, id)); });
+    const people = new Set([p.lead_id, ...db.tasks.filter((t) => t.project_id === p.id).map((t) => t.assigned_to)]); people.delete(me.id);
+    const notes = [...people].map((u) => this.notify(db, u, { id: null }, 'assigned', `${me.full_name} ${u === p.lead_id ? 'asked you to lead' : 'added you to'} the project "${p.name}"`));
+    this.save(db); this.emit({ kind: 'project' });
+    notes.forEach((n) => this.emit({ kind: 'notification', record: n }));
+    return p.id;
+  }
+  async updateProject(id, patch) {
+    const db = this.db; const me = this.me(db);
+    const p = db.projects.find((x) => x.id === id);
+    if (!p || !this.canPlanProject(db, me, id)) throw new Error('Only the person who leads this project can change it.');
+    const { created_by, created_at, ...rest } = patch;
+    Object.assign(p, rest, { updated_at: now() }); this.checkProject(db, p);
+    this.save(db); this.emit({ kind: 'project' }); return clone(p);
+  }
+  async deleteProject(id) {
+    const db = this.db; const me = this.me(db);
+    const p = db.projects.find((x) => x.id === id);
+    if (!p || (p.created_by !== me.id && me.role !== 'admin')) throw new Error('Only the person who added this project can delete it.');
+    const gone = new Set(db.tasks.filter((t) => t.project_id === id).map((t) => t.id));
+    db.projects = db.projects.filter((x) => x.id !== id);
+    db.tasks = db.tasks.filter((t) => !gone.has(t.id));
+    db.notifications = db.notifications.filter((n) => !gone.has(n.task_id));
+    this.save(db); this.emit({ kind: 'project' });
+  }
+  async teamWorkload() { return null; }   // the app then counts the tasks it already has
   async listTasks() {
     const db = this.db; const me = this.me(db);
     return clone(db.tasks.filter((t) => this.canSee(me, t, db))).sort((a, b) => b.created_at.localeCompare(a.created_at));
@@ -368,7 +440,9 @@ export class LocalAdapter {
       if (!this.canCreateMeeting(db, me)) throw new Error('Meetings are turned off for you. Ask an admin to enable them in Settings.');
       input = { ...input, assigned_to: me.id, attendees: this.cleanAttendees(db, input.attendees, me.id) };
     } else input = { ...input, task_type: 'task', attendees: [] };
-    if (input.assigned_to !== me.id && !['admin', 'manager'].includes(me.role)) throw new Error('Members can only create tasks for themselves.');
+    if (input.project_id) { if (!this.canPlanProject(db, me, input.project_id)) throw new Error('Only the person who leads this project can add tasks to it.'); }
+    else if (input.assigned_to !== me.id && !['admin', 'manager'].includes(me.role)) throw new Error('Members can only create tasks for themselves.');
+    this.checkProjectTask(db, input);
     if (!input.title?.trim()) throw new Error('Give the task a title.');
     this.checkPlatform(db, input.platform_id, input.assigned_to, true);
     const t = { id: uid(), description: '', status: 'not_started', priority: 'medium', due_date: null, links: [], ...input,
@@ -458,14 +532,19 @@ export class LocalAdapter {
   async updateTask(id, patch) {
     const db = this.db; const me = this.me(db);
     const t = db.tasks.find((x) => x.id === id);
-    if (!t || !(t.assigned_to === me.id || t.created_by === me.id || me.role === 'admin')) throw new Error('You can only add remarks to this task.');
-    if (me.id !== t.created_by && me.role !== 'admin') {
+    const plans = !!t?.project_id && this.canPlanProject(db, me, t.project_id);
+    if (!t || !(t.assigned_to === me.id || t.created_by === me.id || me.role === 'admin' || plans)) throw new Error('You can only add remarks to this task.');
+    if ('project_id' in patch && (patch.project_id || null) !== (t.project_id || null)
+      && (!(plans || (!t.project_id && (t.created_by === me.id || me.role === 'admin'))) || (patch.project_id && !this.canPlanProject(db, me, patch.project_id))))
+      throw new Error('Only the person who leads this project can move tasks in or out of it.');
+    if ('parent_id' in patch && (patch.parent_id || null) !== (t.parent_id || null) && !plans) throw new Error('Only the person who leads this project can change its plan.');
+    if (me.id !== t.created_by && me.role !== 'admin' && !plans) {
       if (t.task_type === 'meeting') throw new Error('Only the person who created this meeting can change it. You can add remarks.');
       for (const k of Object.keys(patch))
         if (k !== 'status' && JSON.stringify(patch[k]) !== JSON.stringify(t[k]))
           throw new Error('This task was assigned to you. You can only update its status.');
     }
-    if ('assigned_to' in patch && patch.assigned_to !== t.assigned_to && patch.assigned_to !== me.id && !['admin', 'manager'].includes(me.role))
+    if ('assigned_to' in patch && patch.assigned_to !== t.assigned_to && patch.assigned_to !== me.id && !['admin', 'manager'].includes(me.role) && !plans)
       throw new Error('Only managers can assign tasks to other people.');
     const old = { ...t };
     const { created_by, created_at, ...rest } = patch;
@@ -477,6 +556,7 @@ export class LocalAdapter {
     const nextAssignee = 'assigned_to' in rest ? rest.assigned_to : t.assigned_to;
     if ((nextPlat || null) !== (t.platform_id || null) || nextAssignee !== t.assigned_to)
       this.checkPlatform(db, nextPlat, nextAssignee, (nextPlat || null) !== (t.platform_id || null));
+    if (t.project_id || rest.project_id) { const next = { ...t, ...rest }; this.checkProjectTask(db, next); Object.assign(rest, { repeat: next.repeat, start_date: next.start_date }); }
     Object.assign(t, rest, { updated_at: now() });
     if (t.status === 'completed' && old.status !== 'completed') t.completed_at = now();
     if (t.status !== 'completed') t.completed_at = null;
@@ -535,8 +615,9 @@ export class LocalAdapter {
   async deleteTask(id) {
     const db = this.db; const me = this.me(db);
     const t = db.tasks.find((x) => x.id === id);
-    if (!t || (t.created_by !== me.id && me.role !== 'admin')) throw new Error('Only the person who created this task can delete it.');
+    if (!t || (t.created_by !== me.id && me.role !== 'admin' && !(t.project_id && this.canPlanProject(db, me, t.project_id)))) throw new Error('Only the person who created this task can delete it.');
     db.tasks = db.tasks.filter((x) => x.id !== id);
+    db.tasks.forEach((x) => { if (x.parent_id === id) x.parent_id = null; });
     db.notifications = db.notifications.filter((n) => n.task_id !== id);
     this.save(db); this.emit({ kind: 'task' });
   }
@@ -724,7 +805,7 @@ export class LocalAdapter {
     const today = new Date().toISOString().slice(0, 10);
     const weekStart = (() => { const d = new Date(); const day = (d.getDay() + 6) % 7; d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - day); return d; })();
     return people.map((p) => {
-      const ts = db.tasks.filter((t) => t.assigned_to === p.id);
+      const ts = db.tasks.filter((t) => t.assigned_to === p.id && !db.tasks.some((x) => x.parent_id === t.id));
       if (opts.byPlatform) {
         const groups = new Map();
         ts.forEach((t) => { const k = t.platform_id || null; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(t); });
