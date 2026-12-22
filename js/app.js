@@ -772,11 +772,11 @@ const waitingOnMe = () => state.tasks.filter((t) => t.status !== 'completed' && 
 const isUpcomingRepeat = (t) => !!t.repeat && t.status !== 'completed' && !!t.due_date && t.due_date > localToday();
 const dueNow = (ts) => ts.filter((t) => !isUpcomingRepeat(t));
 const myTasks = () => state.tasks.filter((t) => (t.assigned_to === state.me.id || isAttendee(t)) && !hasSubs(t));
-// Project tasks of mine that are split into sub-tasks. My Tasks (and Assigned by Me) list them too, with status and dates
+// Project tasks of mine that are split into sub-tasks. My Tasks lists them too, with status and dates
 // worked out from the sub-tasks. They stay out of counts of finished work (the sub-tasks are counted there).
 const myHeadings = () => state.tasks.filter((t) => t.assigned_to === state.me.id && hasSubs(t)).map(headingView);
 const myTaskList = () => [...myTasks(), ...myHeadings()];
-const assignedByMe = () => state.tasks.filter((t) => t.created_by === state.me.id && t.assigned_to !== state.me.id).map((t) => hasSubs(t) ? headingView(t) : t);
+const assignedByMe = () => state.tasks.filter((t) => t.created_by === state.me.id && t.assigned_to !== state.me.id && !hasSubs(t));
 
 const MOBILE_MAIN = ['#/tasks', '#/todo', '#/calendar', '#/notifications'];
 const shortLabel = (l) => l.replace('Assigned by Me', 'Assigned').replace('My Performance', 'KPI').replace('Team Performance', 'KPI').replace('People & Teams', 'People').replace('Waiting on Me', 'Waiting').replace('Notifications', 'Alerts');
@@ -1141,7 +1141,6 @@ function renderTaskView() {
     `${mode !== 'board' && h !== '#/waiting' ? `<div class="toolbar"><div class="segmented" role="tablist">${segs.map(([id, label]) => `<button type="button" class="${f.status === id ? 'active' : ''}" data-status="${id}">${label}<span class="n">${counts[id]}</span></button>`).join('')}</div></div>` : ''}
      ${filtersActive() && !filterOpen && pool.length ? `<div class="f-note"><span>Showing ${mode === 'board' ? pool.length : list.length} of ${base.length} tasks.</span><button type="button" class="link-btn" id="f-clear2">Clear filters</button></div>` : ''}
      ${body}
-     ${mode !== 'board' && h !== '#/waiting' && f.status === 'active' && counts.completed ? `<div class="f-note"><span>${plural(counts.completed, 'finished task')} not shown here.</span><button type="button" class="link-btn" data-status="completed">Show finished</button></div>` : ''}
      ${h === '#/waiting' && list.length ? `<div class="info-strip">${icon.info(18)}<span>Resolving a blocker tells the person straight away and takes the task off this page. The task stays with them.</span></div>` : ''}`,
     `is-tasks mode-${mode}`);
   bindTaskView(f);
@@ -2703,8 +2702,7 @@ function planRow(t, s, plan, { sub = false, first = false } = {}) {
     <div class="pl-line">${planBar(a, b, s, { tone: late ? 'red' : st.tone, id: plan ? t.id : '', label: lateBy || when, bad: !!late, title: `${t.title}, ${when}` })}${!a && plan ? `<button type="button" class="link-btn pl-set" data-dates="${esc(t.id)}">Set dates</button>` : ''}</div></div>`;
 }
 function planWho(t, plan) {
-  const p = person(t.assigned_to), same = state.profiles.some((x) => x.id !== p.id && !x.deleted_at && firstName(x) === firstName(p));
-  const inner = `${avatar(p, 'sm')}<span>${esc(same ? p.full_name : firstName(p))}</span>`; // two people called Deepak: show the full name
+  const p = person(t.assigned_to), inner = `${avatar(p, 'sm')}<span>${esc(firstName(p))}</span>`;
   return plan ? `<button type="button" class="pl-who" data-who="${esc(t.id)}" aria-label="${esc(p.full_name)}. Change person" title="${esc(p.full_name)}">${inner}</button>` : `<span class="pl-who" title="${esc(p.full_name)}">${inner}</span>`;
 }
 function renderProject(id) {
