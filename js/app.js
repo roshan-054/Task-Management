@@ -176,7 +176,10 @@ const canBulkImport = () => {
 // ---------- Branding (Settings → Branding, migration 018) ----------
 // App name, app icon and favicon chosen by an admin. Cached in this browser so the
 // first paint (and the sign-in page) already shows them.
-const DEFAULT_ICON = 'icons/icon.svg';
+// The number after ?v= makes browsers and installed copies of the app fetch the icons again. Raise it here,
+// in index.html and in manifest.webmanifest whenever a file in icons/ changes.
+const ICON_V = '?v=56';
+const DEFAULT_ICON = 'icons/icon.svg' + ICON_V;
 const DEFAULT_FAVICONS = [...document.querySelectorAll('link[rel~="icon"]')].map((l) => l.cloneNode());
 let brandValue = (() => { try { return JSON.parse(localStorage.getItem('taskflow-brand') || '{}') || {}; } catch { return {}; } })();
 const appName = () => String(brandValue.name || '').trim() || CONFIG.APP_NAME;
@@ -206,7 +209,7 @@ function applyBranding() {
   const links = fav ? [Object.assign(document.createElement('link'), { rel: 'icon', href: fav })] : DEFAULT_FAVICONS.map((l) => l.cloneNode());
   links.forEach((l) => document.head.appendChild(l));
   const touch = document.querySelector('link[rel="apple-touch-icon"]');
-  if (touch) touch.href = brandValue.icon || 'icons/apple-touch-icon.png';
+  if (touch) touch.href = brandValue.icon || 'icons/apple-touch-icon.png' + ICON_V;
   // Home-screen name and icon (phones that already installed the app keep the old one until it is added again).
   const man = document.querySelector('link[rel="manifest"]');
   if (man) {
@@ -218,11 +221,11 @@ function applyBranding() {
         name, short_name: name.slice(0, 12), description: 'Team task management with live updates and KPI profiles.',
         start_url: base, scope: base, display: 'standalone', background_color: '#e4d9e4', theme_color: '#e4d9e4',
         icons: brandValue.icon ? [{ src: brandValue.icon, sizes: '512x512', type, purpose: 'any' }]
-          : [192, 512].map((n) => ({ src: new URL(`icons/icon-${n}.png`, base).href, sizes: `${n}x${n}`, type: 'image/png' })),
+          : [192, 512].map((n) => ({ src: new URL(`icons/icon-${n}.png${ICON_V}`, base).href, sizes: `${n}x${n}`, type: 'image/png' })),
       };
       manifestUrl = URL.createObjectURL(new Blob([JSON.stringify(json)], { type: 'application/manifest+json' }));
       man.href = manifestUrl;
-    } else man.href = 'manifest.webmanifest';
+    } else man.href = 'manifest.webmanifest' + ICON_V;
   }
 }
 // Read an image file, fit it into a transparent square and return a small data URL.
@@ -742,7 +745,7 @@ function onRealtime(msg) {
 function navItems() {
   const items = [
     { hash: '#/notifications', label: 'Notifications', ic: icon.bell, count: () => state.notifications.filter((n) => !n.read).length, alert: true },
-    { hash: '#/tasks', label: 'My Tasks', ic: icon.check, count: () => dueNow(myTasks()).filter((t) => t.status !== 'completed').length },
+    { hash: '#/tasks', label: 'My Tasks', ic: icon.check, count: () => dueNow(myTaskList()).filter((t) => t.status !== 'completed').length },
     { hash: '#/waiting', label: 'Waiting on Me', ic: icon.at, count: () => waitingOnMe().length },
     { hash: '#/calendar', label: 'Calendar', ic: icon.cal },
   ];
@@ -769,6 +772,10 @@ const waitingOnMe = () => state.tasks.filter((t) => t.status !== 'completed' && 
 const isUpcomingRepeat = (t) => !!t.repeat && t.status !== 'completed' && !!t.due_date && t.due_date > localToday();
 const dueNow = (ts) => ts.filter((t) => !isUpcomingRepeat(t));
 const myTasks = () => state.tasks.filter((t) => (t.assigned_to === state.me.id || isAttendee(t)) && !hasSubs(t));
+// Project tasks of mine that are split into sub-tasks. My Tasks lists them too, with status and dates
+// worked out from the sub-tasks. They stay out of counts of finished work (the sub-tasks are counted there).
+const myHeadings = () => state.tasks.filter((t) => t.assigned_to === state.me.id && hasSubs(t)).map(headingView);
+const myTaskList = () => [...myTasks(), ...myHeadings()];
 const assignedByMe = () => state.tasks.filter((t) => t.created_by === state.me.id && t.assigned_to !== state.me.id && !hasSubs(t));
 
 const MOBILE_MAIN = ['#/tasks', '#/todo', '#/calendar', '#/notifications'];
@@ -1001,7 +1008,7 @@ function pageTasks() {
   if (h === '#/assigned') return assignedByMe();
   if (h === '#/all') return state.tasks.filter((t) => !hasSubs(t));
   if (h === '#/waiting') return waitingOnMe();
-  return myTasks();
+  return myTaskList();
 }
 
 // Each task page remembers its own layout on this device.
@@ -1013,7 +1020,7 @@ function getViewMode(h = taskPage()) {
   return v === 'list' && !listViewOn() ? 'cards' : v;
 }
 function setViewMode(v, h = taskPage()) { try { localStorage.setItem('taskflow-view:' + h, v); } catch {} }
-const canChangeStatus = (t) => t.assigned_to === state.me.id || canEditTask(t);
+const canChangeStatus = (t) => !t.subs && (t.assigned_to === state.me.id || canEditTask(t));
 
 const DONE_FIRST = 3;  // finished tasks shown on the board before "Show all"
 const DONE_STEP = 50;
@@ -1200,7 +1207,7 @@ function bindTaskView(f) {
     b.disabled = true;
     try { await resolveBlocker(b.dataset.resolve); redraw(); updateCounts(); } catch (ex) { b.disabled = false; fail(ex); }
   }));
-  bindTaskCards($('#view'), redraw);
+  bindTaskCards($('#view'));
   $$('.lv-row[data-id]').forEach((el) => {
     el.addEventListener('click', (e) => { if (!e.target.closest('select, a, button')) openTask(byId(state.tasks, el.dataset.id)); });
     el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target === el) openTask(byId(state.tasks, el.dataset.id)); });
@@ -1218,7 +1225,7 @@ function bindTaskView(f) {
     });
   });
 }
-function bindTaskCards(root, redraw) {
+function bindTaskCards(root) {
   $$('.tcard', root).forEach((el) => {
     el.addEventListener('click', (e) => { if (!e.target.closest('select, a, button')) openTask(byId(state.tasks, el.dataset.id)); });
     el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target === el) openTask(byId(state.tasks, el.dataset.id)); });
@@ -1228,20 +1235,7 @@ function bindTaskCards(root, redraw) {
     }
   });
   $$('[data-dup]', root).forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); duplicateTask(byId(state.tasks, b.dataset.dup)); }));
-  $$('[data-card-del]', root).forEach((b) => b.addEventListener('click', async (e) => {
-    e.stopPropagation();
-    const id = b.dataset.cardDel;
-    if (!await confirmDialog({ title: 'Delete this task?', body: `"${byId(state.tasks, id)?.title || ''}" and its remarks and history will be removed for everyone.` })) return;
-    const card = b.closest('.tcard');
-    card.classList.add('removing');
-    try {
-      await store.deleteTask(id);
-      state.tasks = state.tasks.filter((x) => x.id !== id);
-      state.remarks = state.remarks.filter((x) => x.task_id !== id);
-      setTimeout(() => { redraw(); updateCounts(); }, 220);
-      toast('Task deleted', '', 'gray', icon.trash);
-    } catch (ex) { card.classList.remove('removing'); fail(ex); }
-  }));
+  $$('[data-card-del]', root).forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); deleteTaskAsk(byId(state.tasks, b.dataset.cardDel)); }));
 }
 
 // Anything narrowing the list (sorting doesn't count).
@@ -1367,7 +1361,7 @@ function taskCard(t, { status = false, extra = '', blocked = true } = {}) {
     <div class="tcard-top"><span class="pill tone-${p.tone}">${p.label}</span>${pl ? `<span class="pill tone-gray" title="Platform: ${esc(pl.name)}${pl.archived ? ' (removed)' : ''}"><span class="cut">${esc(pl.name)}</span></span>` : ''}${proj ? `<span class="pill tone-purple" title="Project: ${esc(proj.name)}">${icon.plan(12)}<span class="cut">${esc(proj.name)}</span></span>` : ''}${isMeeting(t) ? `<span class="pill tone-purple">${icon.people(12)}Meeting</span>` : ''}${blocked ? blockedPill(t) : ''}</div>
     <h3 class="tcard-title">${esc(t.title)}</h3>
     ${extra}
-    <div class="tcard-foot">${dueChip(t)}
+    <div class="tcard-foot">${dueChip(t)}${t.subs ? `<span class="tc-meta" title="Status and dates come from its sub-tasks">${t.subs.done} of ${t.subs.n} done</span>` : ''}
       ${t.repeat && REPEATS[t.repeat] ? metaIcon(icon.repeat, '', `Repeats ${repeatLong(t).toLowerCase()}`) : ''}${rem ? metaIcon(icon.bell, '', `Reminder ${fmtDateTime(rem.remind_at)}`) : ''}${remarks ? metaIcon(icon.chat, remarks, `${remarks} remark${remarks === 1 ? '' : 's'}`) : ''}${links ? metaIcon(icon.link, links, `${links} link${links === 1 ? '' : 's'}`) : ''}
       <span class="grow"></span>${cardWho(t)}</div>
     ${status ? (canStatus ? statusSelect(t) : `<span class="st-pick is-static tone-${statusOf(t.status).tone}">${statusIcon[t.status](15)}<span>${statusOf(t.status).label}</span></span>`) : ''}
@@ -1421,8 +1415,8 @@ function taskTable(list, whoKey, sort) {
       const rc = remarksFor(t.id).length, blocked = openBlockers(t.id).length;
       return `${head}<tr class="lv-row ${t.status === 'completed' ? 'done' : ''}" data-id="${esc(t.id)}" tabindex="0">
         <td class="lv-n">${i + 1}</td>
-        <td class="lv-title"><span class="lv-t">${esc(t.title)}</span><button type="button" class="lv-dup" data-dup="${esc(t.id)}" aria-label="Duplicate task" title="Duplicate">${icon.copy(14)}</button>
-          <span class="lv-sub">${isMeeting(t) ? `<span class="pill tone-purple">${icon.people(12)}Meeting</span>` : ''}${proj ? `<span class="pill tone-purple">${icon.plan(12)}<span class="cut">${esc(proj.name)}</span></span>` : ''}<span class="lv-m pill tone-${p.tone}">${p.label}</span>${pl ? `<span class="lv-m lv-mp">${icon.tag(12)}${esc(pl.name)}</span>` : ''}${t.due_date ? `<span class="lv-m">${dueChip(t)}</span>` : ''}${blocked ? `<span class="lv-flag" title="Blocked">${icon.alert(12)} Blocked</span>` : ''}${rc ? `<span class="lv-rc" title="${rc} remark${rc === 1 ? '' : 's'}">${icon.chat(12)} ${rc}</span>` : ''}${t.repeat && REPEAT_SHORT[t.repeat] ? `<span class="lv-rc" title="Repeats ${esc(repeatLong(t).toLowerCase())}">${icon.repeat(12)}</span>` : ''}</span></td>
+        <td class="lv-title"><span class="lv-t">${esc(t.title)}</span><button type="button" class="lv-dup" data-dup="${esc(t.id)}" aria-label="Duplicate task" title="Duplicate">${icon.copy(14)}</button>${canEditTask(t) ? `<button type="button" class="lv-dup lv-del" data-card-del="${esc(t.id)}" aria-label="Delete task" title="Delete">${icon.trash(14)}</button>` : ''}
+          <span class="lv-sub">${isMeeting(t) ? `<span class="pill tone-purple">${icon.people(12)}Meeting</span>` : ''}${proj ? `<span class="pill tone-purple">${icon.plan(12)}<span class="cut">${esc(proj.name)}</span></span>` : ''}${subsPill(t)}<span class="lv-m pill tone-${p.tone}">${p.label}</span>${pl ? `<span class="lv-m lv-mp">${icon.tag(12)}${esc(pl.name)}</span>` : ''}${t.due_date ? `<span class="lv-m">${dueChip(t)}</span>` : ''}${blocked ? `<span class="lv-flag" title="Blocked">${icon.alert(12)} Blocked</span>` : ''}${rc ? `<span class="lv-rc" title="${rc} remark${rc === 1 ? '' : 's'}">${icon.chat(12)} ${rc}</span>` : ''}${t.repeat && REPEAT_SHORT[t.repeat] ? `<span class="lv-rc" title="Repeats ${esc(repeatLong(t).toLowerCase())}">${icon.repeat(12)}</span>` : ''}</span></td>
         <td class="lv-plat">${pl ? `<span class="pill tone-gray"><span class="cut">${esc(pl.name)}</span></span>` : ''}</td>
         <td class="lv-pr"><span class="pill tone-${p.tone}">${p.label}</span></td>
         <td class="lv-date lv-start">${t.start_date ? esc(short(t.start_date)) : ''}</td>
@@ -1625,13 +1619,13 @@ function openTask(t) {
 }
 async function deleteTaskAsk(t) {
   const subs = state.tasks.filter((x) => x.parent_id === t.id).length;
-  if (!await confirmDialog({ title: 'Delete this task?', body: `"${t.title}"${subs ? `, its ${subs} sub-task${subs === 1 ? '' : 's'},` : ''} and the remarks and history will be removed for everyone.` })) return;
+  if (!await confirmDialog({ title: t.parent_id ? 'Delete this sub-task?' : 'Delete this task?', body: `"${t.title}"${subs ? `, its ${subs} sub-task${subs === 1 ? '' : 's'},` : ''} and the remarks and history will be removed for everyone.` })) return;
   try {
     for (const x of state.tasks.filter((y) => y.parent_id === t.id)) await store.deleteTask(x.id);
     await store.deleteTask(t.id);
     state.tasks = state.tasks.filter((x) => x.id !== t.id && x.parent_id !== t.id);
     state.remarks = state.remarks.filter((x) => x.task_id !== t.id);
-    closeSheet(); route(); toast('Task deleted', '', 'gray', icon.trash);
+    closeSheet(); route(); toast(t.parent_id ? 'Sub-task deleted' : 'Task deleted', '', 'gray', icon.trash);
   } catch (ex) { fail(ex); }
 }
 // "Today, 6:10 PM", "Yesterday, 6:10 PM" or "14 Dec, 4:40 PM".
@@ -2430,7 +2424,7 @@ function renderSettings(page = '') {
     html = `${needs016}<div class="ncard">
         <form class="srow is-tall" id="br-name-form"><label for="br-name"><b>App name</b><small>Leave empty for ${esc(CONFIG.APP_NAME)}</small></label><span class="grow"></span><input class="input" id="br-name" maxlength="40" value="${esc(b.name || '')}" placeholder="${esc(CONFIG.APP_NAME)}" ${ready ? '' : 'disabled'}><button type="submit" class="btn primary" ${ready ? '' : 'disabled'}>Save</button></form>
         ${img('icon', brandImg('mark', 48), 'App icon', 'Shown in the menu, on the sign-in page and on the phone home screen. Square, ideally 512 by 512.')}
-        ${img('favicon', `<img src="${esc(b.favicon || b.icon || 'icons/favicon.svg')}" alt="Current favicon" width="32" height="32">`, 'Favicon', 'The small icon in the browser tab. Simple shapes look best.')}</div>
+        ${img('favicon', `<img src="${esc(b.favicon || b.icon || 'icons/favicon.svg' + ICON_V)}" alt="Current favicon" width="32" height="32">`, 'Favicon', 'The small icon in the browser tab. Simple shapes look best.')}</div>
       <p class="foot">Phones that already added the app to the home screen keep the old icon until it is removed and added again.</p>
       <input type="file" id="br-file" accept="image/png,image/jpeg,image/webp,image/svg+xml,image/gif" hidden>`;
   } else if (page === 'bulk-import') {
@@ -2599,6 +2593,14 @@ const orgWide = (p) => [p.department_id && deptName(p.department_id), p.team_id 
 function projectsReady() { return Array.isArray(state.projects); }
 function projectOf(id) { return (id && byId(state.projects || [], id)) || null; }
 function hasSubs(t) { return !!t.project_id && state.tasks.some((x) => x.parent_id === t.id); }
+function headingView(t) {
+  const subs = state.tasks.filter((x) => x.parent_id === t.id), done = subs.filter((x) => x.status === 'completed');
+  const [a, b] = spanOfAll(subs.map(taskSpan)), all = done.length === subs.length;
+  return { ...t, subs: { n: subs.length, done: done.length }, start_date: a || t.start_date, due_date: b || t.due_date, due_time: b ? null : t.due_time,
+    status: all ? 'completed' : subs.some((x) => x.status !== 'not_started') ? 'in_progress' : 'not_started',
+    completed_at: all ? done.map((x) => x.completed_at || '').sort().pop() || null : null };
+}
+const subsPill = (t) => t.subs ? `<span class="pill tone-gray" title="Status and dates come from its sub-tasks">${t.subs.done} of ${plural(t.subs.n, 'sub-task')} done</span>` : '';
 function canPlan(p) { return !!p && (p.lead_id === state.me.id || p.created_by === state.me.id || isAdmin()); }
 const pj = { tab: 'active', who: 'all', open: {}, adding: null };
 
@@ -2662,19 +2664,24 @@ function renderProjects() {
 }
 
 // ---------- one project ----------
-// The time line runs in whole weeks; long projects (over 16 weeks) use months instead.
+// The time line can be read by day, week or month. Until someone picks one, it uses weeks,
+// or months for a project longer than 16 weeks. The choice is remembered on this device.
+const PLAN_SCALES = { day: 'Day', week: 'Week', month: 'Month' };
 function planScale(info) {
   const [a, b] = spanOfAll([info.span, ...info.tasks.map((x) => [x.a, x.b])]);
-  const today = localToday(), first = a || today, last = b && b > first ? b : first;
-  let from = mondayOf(dayOf(first)), cols = [];
-  const weeks = Math.max(6, Math.ceil(daysBetween(isoOf(from), last) / 7));
-  if (weeks <= 16) for (let i = 0; i < weeks; i++) { const d = addDays(from, 7 * i); cols.push({ a: isoOf(d), b: isoOf(addDays(d, 6)), label: fmtDate(isoOf(d)) }); }
+  const today = localToday(), first = a || today, last = b && b > first ? b : first, cols = [];
+  let mode = null; try { mode = localStorage.getItem('taskflow-plan-scale'); } catch {}
+  const mon = mondayOf(dayOf(first)), weeks = Math.ceil(daysBetween(isoOf(mon), last) / 7);
+  if (!PLAN_SCALES[mode]) mode = weeks <= 16 ? 'week' : 'month';
+  const monthOf = (d, i) => d.toLocaleDateString('en-IN', { month: 'short', ...(d.getMonth() === 0 || !i ? { year: 'numeric' } : {}) });
+  if (mode === 'day') for (let i = 0; i < 7 * Math.max(4, weeks); i++) { const d = addDays(mon, i), iso = isoOf(d); cols.push({ a: iso, b: iso, label: String(d.getDate()), top: d.toLocaleDateString('en-IN', { weekday: 'short' }), month: d.getDay() === 1 || d.getDate() === 1 ? (d.getDate() === 1 || !i ? monthOf(d, i) : d.toLocaleDateString('en-IN', { month: 'short' })) : '', off: d.getDay() === 0 }); }
+  else if (mode === 'week') for (let i = 0; i < Math.max(6, weeks); i++) { const d = addDays(mon, 7 * i); cols.push({ a: isoOf(d), b: isoOf(addDays(d, 6)), label: fmtDate(isoOf(d)) }); }
   else {
-    from = new Date(dayOf(first).getFullYear(), dayOf(first).getMonth(), 1);
-    for (let d = from; isoOf(d) <= last; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) cols.push({ a: isoOf(d), b: isoOf(new Date(d.getFullYear(), d.getMonth() + 1, 0)), label: d.toLocaleDateString('en-IN', { month: 'short', ...(d.getMonth() === 0 || d === from ? { year: 'numeric' } : {}) }) });
+    const f = dayOf(first);
+    for (let i = 0; i < 4 || cols[i - 1].b < last; i++) { const d = new Date(f.getFullYear(), f.getMonth() + i, 1); cols.push({ a: isoOf(d), b: isoOf(new Date(d.getFullYear(), d.getMonth() + 1, 0)), label: monthOf(d, i) }); }
   }
-  const start = cols[0].a, days = daysBetween(start, cols[cols.length - 1].b);
-  return { cols, start, days, end: cols[cols.length - 1].b, x: (iso) => 100 * (daysBetween(start, iso) - 1) / days };
+  const start = cols[0].a, end = cols[cols.length - 1].b, days = daysBetween(start, end);
+  return { mode, cols, start, days, end, x: (iso) => 100 * (daysBetween(start, iso) - 1) / days };
 }
 function planBar(a, b, s, { tone = '', id = '', label = '', bad = false, share = null, title = '' }) {
   if (!a || !b) return '';
@@ -2682,13 +2689,14 @@ function planBar(a, b, s, { tone = '', id = '', label = '', bad = false, share =
   return `<span class="pl-bar ${tone ? 'tone-' + tone : 'is-head'}" ${id ? `data-drag="${esc(id)}"` : ''} title="${esc(title)}" style="left:${l.toFixed(3)}%;width:${w.toFixed(3)}%">${share == null ? '' : `<i style="width:${share}%"></i>`}</span>
     ${label ? `<span class="pl-lab ${bad ? 'bad' : ''}" style="${right ? `left:calc(${(l + w).toFixed(3)}% + 8px)` : `right:calc(${(100 - l).toFixed(3)}% + 8px)`}">${esc(label)}</span>` : ''}`;
 }
+const rowActs = (t, sub) => `<span class="pl-acts">${sub ? '' : `<button type="button" class="icon-btn pl-more" data-more="${esc(t.id)}" aria-label="More for ${esc(t.title)}" title="More">${icon.dots(16)}</button>`}<button type="button" class="icon-btn pl-del" data-del="${esc(t.id)}" aria-label="Delete ${esc(t.title)}" title="Delete">${icon.trash(16)}</button></span>`;
 function planRow(t, s, plan, { sub = false, first = false } = {}) {
   const st = statusOf(t.status), today = localToday(), late = t.status !== 'completed' && t.due_date && t.due_date < today, [a, b] = taskSpan(t);
   const lateBy = late ? `${daysBetween(t.due_date, today) - 1}d late` : '', when = a ? spanLabel(a, b) : '';
   const face = statusIcon[t.status](16);
   return `<div class="pl-row ${sub ? 'is-sub' : 'is-task'} ${t.status === 'completed' ? 'is-done' : ''}" data-row="${esc(t.id)}">
     <div class="pl-t">${canChangeStatus(t) ? `<button type="button" class="pl-st tone-txt-${st.tone}" data-status-btn="${esc(t.id)}" aria-label="${esc(st.label)}. Change status" title="${esc(st.label)}">${face}</button>` : `<span class="pl-st tone-txt-${st.tone}" title="${esc(st.label)}">${face}</span>`}
-      <button type="button" class="pl-name" data-open="${esc(t.id)}">${esc(t.title)}</button>${openBlockers(t.id).length ? blockedPill(t) : ''}${plan && !sub ? `<button type="button" class="icon-btn pl-more" data-more="${esc(t.id)}" aria-label="More for ${esc(t.title)}">${icon.dots(16)}</button>` : ''}</div>
+      <button type="button" class="pl-name" data-open="${esc(t.id)}">${esc(t.title)}</button>${openBlockers(t.id).length ? blockedPill(t) : ''}${plan ? rowActs(t, sub) : ''}</div>
     ${planWho(t, plan)}
     <div class="pl-when">${plan ? `<button type="button" data-dates="${esc(t.id)}" class="${late ? 'bad' : ''}">${icon.cal(14)}${when || 'Set dates'}${late ? `, ${lateBy}` : ''}</button>` : `<span class="${late ? 'bad' : ''}">${when || 'No dates'}${late ? `, ${lateBy}` : ''}</span>`}</div>
     <div class="pl-line">${planBar(a, b, s, { tone: late ? 'red' : st.tone, id: plan ? t.id : '', label: lateBy || when, bad: !!late, title: `${t.title}, ${when}` })}${!a && plan ? `<button type="button" class="link-btn pl-set" data-dates="${esc(t.id)}">Set dates</button>` : ''}</div></div>`;
@@ -2710,28 +2718,32 @@ function renderProject(id) {
   const soon = isoOf(addDays(new Date(), 14)), isOpen = (x) => open[x.t.id] ?? (pj.who !== 'all' || info.tasks.length <= 3 || (x.done < x.subs.length && (!x.a || x.a <= soon)));
   const cell = (k, v, cls = '') => `<div><span>${k}</span><b class="${cls}">${v}</b></div>`;
   const addRow = (key, label) => !plan || p.finished_at ? '' : pj.adding === key ? addForm(key) : `<button type="button" class="pl-add" data-add="${esc(key)}">${icon.plus(14)}${label}</button>`;
+  const subAdd = (key) => { const h = addRow(key, 'Add sub-task'); return h && pj.adding !== key ? `<div class="pl-sub">${h}</div>` : h; };
   const more = plan ? `<button type="button" class="icon-btn" id="pj-more" aria-haspopup="menu" aria-label="Project options" title="Project options">${icon.dots()}</button>` : '';
   const K = [...STATUSES.map((x) => [x.label, x.tone]), ['Late', 'red']];
-  const sx = $('.pl-scroll')?.scrollLeft || 0, typing = document.activeElement?.closest?.('.pl-new') && document.activeElement.selectionStart;
+  const at = `${id} ${s.mode}`, sx = pj.sat === at && $('.pl-scroll') ? $('.pl-scroll').scrollLeft : null, typing = document.activeElement?.closest?.('.pl-new') && document.activeElement.selectionStart;
   $('#view').innerHTML = pageHTML({ ic: icon.plan, tone: 'purple', title: p.name, sub: `Led by ${person(p.lead_id).full_name}${p.finished_at ? `, finished ${fmtDate(localDay(p.finished_at))}` : ''}`, back: { href: '#/projects', label: 'Projects' }, chips: isPhone() ? '' : whoFilter(info.people), right: more, primary: addProjectBtn() },
     `<div class="card pj-sum"><div class="pj-prog"><p><span>Progress</span><b>${info.work.length ? `${info.done} of ${info.work.length} done` : 'No tasks yet'}</b></p>${progressBar(info.done, info.work.length)}</div>
       ${cell('Dates', info.span[0] || info.span[1] ? esc(spanLabel(info.span[0] || info.span[1], info.span[1])) : 'Not set')}
       ${info.late.length ? cell('Late', info.late.length === 1 ? esc(info.late[0].title) : nTasks(info.late.length), 'bad') : cell('Next up', info.next ? esc(info.next.title) : 'Nothing left to do')}
       <div><span>People</span>${avatarStack(info.people, 5)}</div></div>
     <div class="card pj-plan"><div class="bar"><div class="grow"><h2>Plan</h2><p class="card-sub">Open a task to see its sub-tasks.${plan ? '<span class="wide-only"> Drag a bar to change its dates.</span>' : ''}</p></div>
-        <div class="legend">${K.map(([l, t]) => `<span class="tone-${t}"><i></i>${l}</span>`).join('')}<span class="is-today"><i></i>Today</span></div>${isPhone() ? whoFilter(info.people) : ''}</div>
-      ${rows.length ? `<div class="pl-scroll"><div class="pl" style="--cols:${s.cols.length}">
-        <div class="pl-head"><span>Task</span><span>Person</span><div class="pl-cols">${s.cols.map((c) => `<span class="${c.a <= today && c.b >= today ? 'now' : ''}" style="flex:${daysBetween(c.a, c.b)}">${esc(c.label)}</span>`).join('')}</div></div>
-        <div class="pl-body"><div class="pl-grid" aria-hidden="true">${s.cols.map((c) => `<i style="left:${s.x(c.a).toFixed(3)}%"></i>`).join('')}${today >= s.start && today <= s.end ? `<i class="now" style="left:${(s.x(today) + 50 / s.days).toFixed(3)}%"></i>` : ''}</div>
+        <div class="legend">${K.map(([l, t]) => `<span class="tone-${t}"><i></i>${l}</span>`).join('')}<span class="is-today"><i></i>Today</span></div>${isPhone() ? whoFilter(info.people) : ''}
+        <div class="segmented wide-only" role="group" aria-label="Show the time line by">${Object.entries(PLAN_SCALES).map(([k, l]) => `<button type="button" class="${s.mode === k ? 'active' : ''}" aria-pressed="${s.mode === k}" data-scale="${k}">${l}</button>`).join('')}</div></div>
+      ${rows.length ? `<div class="pl-scroll"><div class="pl by-${s.mode}" style="--cols:${s.cols.length}">
+        <div class="pl-head"><span>Task</span><span>Person</span><div class="pl-cols">${s.cols.map((c) => `<span class="${c.a <= today && c.b >= today ? 'now' : ''}" style="flex:${daysBetween(c.a, c.b)}">${c.top ? `<em>${esc(c.month)}</em><small>${esc(c.top)}</small>` : ''}${esc(c.label)}</span>`).join('')}</div></div>
+        <div class="pl-body"><div class="pl-grid" aria-hidden="true">${s.cols.map((c) => `<i ${c.off ? 'class="off"' : ''} style="left:${s.x(c.a).toFixed(3)}%"></i>`).join('')}${today >= s.start && today <= s.end ? `<i class="now" style="left:${(s.x(today) + 50 / s.days).toFixed(3)}%"></i>` : ''}</div>
         ${rows.map((x) => { const on = isOpen(x);
           if (!x.subs.length) return `<section>${planRow(x.t, s, plan)}${pj.adding === x.t.id ? addRow(x.t.id) : ''}</section>`;
-          return `<section><div class="pl-row is-task" data-row="${esc(x.t.id)}"><div class="pl-t"><button type="button" class="pl-tog" data-tog="${esc(x.t.id)}" aria-expanded="${on}">${icon.chevR(15)}<b>${esc(x.t.title)}</b><small>${x.done} of ${x.subs.length}</small></button>${plan ? `<button type="button" class="icon-btn pl-more" data-more="${esc(x.t.id)}" aria-label="More for ${esc(x.t.title)}">${icon.dots(16)}</button>` : ''}</div>
+          return `<section><div class="pl-row is-task" data-row="${esc(x.t.id)}"><div class="pl-t"><button type="button" class="pl-tog" data-tog="${esc(x.t.id)}" aria-expanded="${on}">${icon.chevR(15)}<b>${esc(x.t.title)}</b><small>${x.done} of ${x.subs.length}</small></button>${plan ? rowActs(x.t) : ''}</div>
             ${planWho(x.t, plan)}<div class="pl-when"><span>${x.a ? esc(spanLabel(x.a, x.b)) : ''}</span></div><div class="pl-line">${planBar(x.a, x.b, s, { share: Math.round(100 * x.done / x.subs.length), title: `${x.t.title}, ${spanLabel(x.a, x.b)}` })}</div></div>
-            ${on ? x.shown.map((t) => planRow(t, s, plan, { sub: true })).join('') + addRow(x.t.id, 'Add sub-task') : ''}</section>`; }).join('')}</div></div></div>`
+            ${on ? x.shown.map((t) => planRow(t, s, plan, { sub: true })).join('') + subAdd(x.t.id) : ''}</section>`; }).join('')}</div></div></div>`
         : `<p class="pj-empty">${info.tasks.length ? 'Nothing here for this person.' : 'No tasks yet. Add the first one below.'}</p>`}
       <div class="pl-foot">${addRow('new', 'Add task')}</div></div>`, 'pj-page');
   bindProject(p, info, s);
-  const sc = $('.pl-scroll'); if (sc) sc.scrollLeft = sx;
+  const sc = $('.pl-scroll');
+  // First look at this project and view: bring today near the left edge. After that, stay where the person scrolled to.
+  if (sc) { sc.scrollLeft = sx ?? Math.max(0, $('.pl-cols', sc).offsetWidth * (s.x(today) / 100) - (s.mode === 'day' ? 3 * $('.pl-cols span', sc).offsetWidth : 90)); pj.sat = at; }
   if (typeof typing === 'number') { const i = $('.pl-new .input'); i?.focus({ preventScroll: true }); i?.setSelectionRange(typing, typing); }
 }
 // The small form that opens in place of "Add task" or "Add sub-task". It stays open, so several can be typed in a row.
@@ -2761,6 +2773,8 @@ function bindProject(p, info, s) {
   $$('[data-who]').forEach((b) => b.addEventListener('click', () => { const t = task(b.dataset.who);
     personMenu(b, t.assigned_to, (id) => { if (id === t.assigned_to) return; const pl = platformOf(t.platform_id); saveProjectTask(t, { assigned_to: id, ...(pl && pl.department_id !== person(id).department_id ? { platform_id: null } : {}) }); }); }));
   $$('[data-dates]').forEach((b) => b.addEventListener('click', () => { const t = task(b.dataset.dates); openDatePop(b, { ...dates(t), range: true, onDone: (from, to) => saveProjectTask(t, { start_date: from, due_date: to }) }); }));
+  $$('[data-del]').forEach((b) => b.addEventListener('click', () => deleteTaskAsk(task(b.dataset.del))));
+  $$('[data-scale]').forEach((b) => b.addEventListener('click', () => { try { localStorage.setItem('taskflow-plan-scale', b.dataset.scale); } catch {} redraw(); $(`[data-scale="${b.dataset.scale}"]`)?.focus(); }));
   const startAdding = (key) => {
     const par = info.tasks.find((x) => x.t.id === key);
     pj.adding = key; addDraft = { title: '', who: par ? par.t.assigned_to : p.lead_id, from: '', to: '' };
