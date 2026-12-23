@@ -2,6 +2,7 @@ import { chime, isMuted, setMuted } from './sound.js';
 import { createDataStore } from './data/index.js';
 import { CONFIG } from './config.js';
 import { computeKpi } from './kpi.js';
+import { createSaves, newId } from './saves.js';
 
 // =====================================================================
 //  Constants & helpers
@@ -160,8 +161,34 @@ let store;
 let unsubscribe = null;
 const app = () => $('#app');
 
+// Changes show at once and are saved in the background (see saves.js).
+const saves = createSaves(state);
+const stamp = () => new Date().toISOString();
+function createTask(payload) {
+  const row = { description: '', status: 'not_started', priority: 'medium', due_date: null, links: [], ...payload, id: newId(), created_by: state.me.id, created_at: stamp(), updated_at: stamp(),
+    completed_at: payload.status === 'completed' ? stamp() : null };
+  return { row, saved: saves.add('tasks', row, () => store.createTask({ ...payload, id: row.id }), { top: true, after: payload.parent_id }) };
+}
+const saveTask = (id, patch) => saves.patch('tasks', id, 'status' in patch && patch.status !== byId(state.tasks, id)?.status
+  ? { ...patch, completed_at: patch.status === 'completed' ? stamp() : null } : patch, () => store.updateTask(id, patch));
+const removeTask = (id) => saves.remove('tasks', id, () => store.deleteTask(id));
+const saveTodo = (id, patch) => saves.patch('todos', id, 'done' in patch ? { ...patch, done_at: patch.done ? stamp() : null } : patch, () => store.updateTodo(id, patch));
+function createTodo(title, position, taskId = null, listId = null) {
+  const row = { id: newId(), user_id: state.me.id, title, position, task_id: taskId, list_id: listId, done: false, done_at: null, created_at: stamp(), ...(state.todos.some((t) => 'pending' in t) ? { pending: false, pending_note: '' } : {}) };
+  return { row, saved: saves.add('todos', row, () => store.addTodo(title, position, taskId, listId, row.id), { after: taskId }) };
+}
+const removeTodo = (id) => saves.remove('todos', id, () => store.deleteTodo(id));
+async function loadTasks() { const since = performance.now(); state.tasks = saves.merge('tasks', await store.listTasks(), since); }
+window.addEventListener('beforeunload', (e) => { if (saves.busy()) e.preventDefault(); });
+
 const byId = (list, id) => list.find((x) => x.id === id);
-const person = (id) => byId(state.profiles, id) || { id, full_name: 'Unknown', email: '' };
+// Remembers something worked out from a list until rows are added, removed or loaded again.
+const fromList = (get, make) => {
+  let list, n, out;
+  return () => { const l = get(); if (l !== list || l.length !== n) { list = l; n = l.length; out = make(l); } return out; };
+};
+const profileMap = fromList(() => state.profiles, (l) => new Map(l.map((p) => [p.id, p])));
+const person = (id) => profileMap().get(id) || { id, full_name: 'Unknown', email: '' };
 const deptName = (id) => byId(state.departments, id)?.name || 'No department';
 const teamName = (id) => byId(state.teams, id)?.name || 'No team';
 // "Role · Team · Department", leaving out whatever is not set.
@@ -292,6 +319,7 @@ function toast(title, body = '', tone = 'blue', ic = icon.info, { action = '', o
   setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 300); }, ms || (action ? 6500 : 4200));
 }
 const fail = (e) => {
+  if (e?.quiet) return;
   const m = e?.message || String(e);
   if (/permission denied for function/i.test(m)) return toast('Database permissions need a repair', 'Ask your admin to run supabase/migrations/014_fix_function_permissions.sql in Supabase.', 'red', icon.info);
   toast('Something went wrong', m, 'red', icon.info);
@@ -680,33 +708,62 @@ function renderSetPassword() {
 //  Data loading
 // =====================================================================
 async function loadAll() {
-  const [profiles, departments, teams, tasks, notifications, remarks, platforms] = await Promise.all([
+  const since = performance.now();
+  let personalError = '';
+  const [profiles, departments, teams, tasks, notifications, remarks, platforms, settings, projects, todos, reminders] = await Promise.all([
     store.listProfiles(), store.listDepartments(), store.listTeams(), store.listTasks(), store.listNotifications(),
     store.listRemarks().catch(() => []), store.listPlatforms().catch(() => []),
+    store.listSettings().catch(() => null), store.listProjects().catch(() => null),
+    store.listTodos().catch((e) => { personalError = e.message; return []; }), store.listReminders().catch(() => []),
   ]);
-  Object.assign(state, { profiles, departments, teams, tasks, notifications, remarks, platforms });
-  [state.settings, state.projects] = await Promise.all([store.listSettings().catch(() => null), store.listProjects().catch(() => null)]);
+  Object.assign(state, { profiles, departments, teams, notifications, platforms, settings, projects, reminders, personalError,
+    tasks: saves.merge('tasks', tasks, since), remarks: saves.merge('remarks', remarks, since), todos: saves.merge('todos', todos, since) });
   if (state.settings) setBranding(state.settings.find((x) => x.key === 'branding')?.value || {});
-  try { state.todos = await store.listTodos(); state.personalError = ''; } catch (e) { state.todos = []; state.personalError = e.message; }
-  await loadReminders();
+  // listReminders returns [] both when empty and before migration 009; tasks.due_time tells us which.
+  state.remindersReady = store.mode === 'demo' || state.tasks.some((t) => 'due_time' in t) || state.reminders.length > 0;
   state.me = byId(profiles, state.me.id) || state.me;
 }
-let refreshTimer;
+let refreshTimer, refreshAll = false, refreshNo = 0;
 function scheduleRefresh(what = 'tasks') {
   clearTimeout(refreshTimer);
+  refreshAll ||= what === 'directory';
   refreshTimer = setTimeout(async () => {
+    const all = refreshAll, no = ++refreshNo, since = performance.now(); refreshAll = false;
     try {
-      if (what === 'directory') await loadAll();
-      else { [state.tasks, state.remarks, state.reminders, state.projects] = await Promise.all([store.listTasks(), store.listRemarks().catch(() => state.remarks), store.listReminders().catch(() => state.reminders), projectsReady() ? store.listProjects().catch(() => state.projects) : state.projects]); }
-      // Don't redraw under an open menu, calendar or dragged bar: wait until it is closed.
+      if (all) await loadAll();
+      else {
+        const [tasks, remarks, reminders, projects] = await Promise.all([store.listTasks(), store.listRemarks().catch(() => null), store.listReminders().catch(() => null), projectsReady() ? store.listProjects().catch(() => null) : null]);
+        if (no !== refreshNo) return;   // a newer refresh has started
+        state.tasks = saves.merge('tasks', tasks, since);
+        if (remarks) state.remarks = saves.merge('remarks', remarks, since);
+        if (reminders) state.reminders = reminders;
+        if (projects) state.projects = projects;
+      }
+      // Don't redraw under an open menu, calendar or dragged bar, or while someone is typing: wait until that is over.
       const show = () => {
         if ($('.overlay')) updateCounts();
-        else if ($('.fmenu, .pl-bar.dragging')) { updateCounts(); refreshTimer = setTimeout(show, 400); }
+        else if ($('.fmenu, .pl-bar.dragging') || typingInPage()) { updateCounts(); refreshTimer = setTimeout(show, 400); }
+        else if (!all && /^#\/(notes|settings)/.test(location.hash)) updateCounts();   // no tasks on these pages
+        else if (!all && ONLY_TASKS.test(location.hash) && drawnAs === drawing()) updateCounts();   // already on screen
         else route();
       };
       show();
     } catch (e) { console.warn(e); }
   }, 250);
+}
+const typingInPage = () => { const el = document.activeElement; return !!el?.closest('#view') && (el.isContentEditable || (el.matches('input:not([type=checkbox], [type=radio]), textarea') && !!el.value)); };
+// What the task pages were last drawn from. When a refresh brings nothing new (often just my own change
+// coming back), the page is left alone. The minute is part of it, because times and "overdue" move on.
+const ONLY_TASKS = /^#\/(tasks|assigned|all|waiting|calendar)$/;
+const UNSEEN = new Set(['updated_at', 'created_at', 'started_at', 'repeat_spawned']);
+let drawnAs = '';
+function drawing() {
+  const flat = (row) => Object.keys(row).filter((k) => !UNSEEN.has(k)).sort().map((k) => {
+    const v = row[k];
+    if (v == null || v === false || v === '' || v === 'task' || (Array.isArray(v) && !v.length)) return '';
+    return k + ':' + (k === 'completed_at' ? v.slice(0, 10) : typeof v === 'object' ? JSON.stringify(v) : v) + '|';
+  }).join('');
+  return [location.hash, Math.floor(Date.now() / 60e3), ...[state.tasks, state.remarks, state.reminders, state.projects || []].map((l) => l.map(flat).join('\n'))].join('\n\n');
 }
 
 async function boot() {
@@ -774,8 +831,9 @@ function navItems() {
   if (isAdmin()) items.push({ hash: '#/settings', label: 'Settings', ic: icon.gear });
   return items;
 }
-const remarksFor = (taskId) => state.remarks.filter((r) => r.task_id === taskId);
-const openBlockers = (taskId) => state.remarks.filter((r) => r.task_id === taskId && r.kind === 'blocker' && !r.resolved_at);
+const remarkMap = fromList(() => state.remarks, (l) => { const m = new Map(); l.forEach((r) => { if (m.has(r.task_id)) m.get(r.task_id).push(r); else m.set(r.task_id, [r]); }); return m; });
+const remarksFor = (taskId) => remarkMap().get(taskId) || [];
+const openBlockers = (taskId) => remarksFor(taskId).filter((r) => r.kind === 'blocker' && !r.resolved_at);
 const waitingOnMe = () => state.tasks.filter((t) => t.status !== 'completed' && openBlockers(t.id).some((r) => r.tagged.includes(state.me.id)));
 // A repeating task waits off the task pages until the day it's due (overdue ones stay).
 // The Calendar still shows it on its date.
@@ -1005,6 +1063,7 @@ function route() {
   else if (/^#\/settings(\/[a-z-]+)?$/.test(h) && isAdmin()) renderSettings(h.slice(11));
   else location.hash = '#/tasks';
   updateCounts();
+  drawnAs = ONLY_TASKS.test(h) ? drawing() : '';
 }
 window.addEventListener('hashchange', route);
 
@@ -1216,7 +1275,8 @@ function bindTaskView(f) {
   $$('[data-reply]').forEach((b) => b.addEventListener('click', () => { openTask(byId(state.tasks, b.dataset.reply)); setTimeout(() => $('.overlay [data-r-body]')?.focus(), 120); }));
   $$('[data-resolve]').forEach((b) => b.addEventListener('click', async () => {
     b.disabled = true;
-    try { await resolveBlocker(b.dataset.resolve); redraw(); updateCounts(); } catch (ex) { b.disabled = false; fail(ex); }
+    const saved = resolveBlocker(b.dataset.resolve); redraw(); updateCounts();
+    try { await saved; } catch (ex) { fail(ex); redraw(); updateCounts(); }
   }));
   bindTaskCards($('#view'));
   $$('.lv-row[data-id]').forEach((el) => {
@@ -1441,35 +1501,35 @@ function taskTable(list, whoKey, sort) {
 // A to-do linked to a task: ticking it completes the task, and a completed task ticks its to-dos.
 async function completeLinkedTodos(taskId) {
   const open = state.todos.filter((x) => x.task_id === taskId && !x.done);
-  for (const td of open) { try { Object.assign(td, await store.updateTodo(td.id, { done: true, ...('pending' in td ? { pending: false } : {}) })); } catch {} }
+  await Promise.all(open.map((td) => saveTodo(td.id, { done: true, ...('pending' in td ? { pending: false } : {}) }).catch(() => {})));
   return open.length;
 }
 
 // Draw the current page again when it shows tasks.
 const redrawPage = () => { if (/^#\/(tasks|assigned|all|waiting|calendar|projects|team-kpi|departments)/.test(location.hash)) route(); };
 async function resolveBlocker(id) {
-  const r = await store.resolveRemark(id, true);
-  Object.assign(state.remarks.find((x) => x.id === r.id) || {}, r);
+  await saves.patch('remarks', id, { resolved_at: stamp(), resolved_by: state.me.id }, () => store.resolveRemark(id, true));
   toast('Blocker resolved', 'Everyone involved has been notified.', 'green', icon.check);
 }
 
 async function changeStatus(id, status) {
   const t = byId(state.tasks, id);
   if (!t || t.status === status) return;
-  const prev = t.status;
-  t.status = status;
+  const show = () => { redrawPage(); updateCounts(); $('.overlay')?._redraw?.(); };
+  const saved = saveTask(id, { status });
+  show();
   try {
-    const updated = await store.updateTask(id, { status });
-    Object.assign(t, updated);
-    if (status === 'completed') await completeLinkedTodos(id);
-    if (status === 'completed' && t.repeat) { try { state.tasks = await store.listTasks(); } catch {}
+    await saved;
+    if (status !== 'completed') return;
+    const linked = completeLinkedTodos(id);
+    if (t.repeat) {
+      try { await loadTasks(); show(); } catch {}
       const next = state.tasks.find((x) => x.id !== t.id && x.title === t.title && x.repeat && x.status !== 'completed' && x.assigned_to === t.assigned_to && x.due_date && x.due_date > (t.due_date || ''));
-      toast('Next one created', `"${t.title}" repeats ${repeatLong(t).toLowerCase()}.${next && isUpcomingRepeat(next) ? ` It will show up on ${fmtDate(next.due_date)}, and it's on the Calendar now.` : ''}`, 'blue', icon.repeat); }
-    if (status === 'completed') toast('Nice work', isMeeting(t) && attendeesOf(t).length ? 'Everyone in the meeting has been notified.' : t.created_by !== state.me.id ? `${person(t.created_by).full_name} has been notified.` : isMeeting(t) ? 'Meeting marked as done.' : 'Task completed.', 'green', icon.check);
-  } catch (e) { t.status = prev; fail(e); }
-  redrawPage();
-  updateCounts();
-  $('.overlay')?._redraw?.();
+      toast('Next one created', `"${t.title}" repeats ${repeatLong(t).toLowerCase()}.${next && isUpcomingRepeat(next) ? ` It will show up on ${fmtDate(next.due_date)}, and it's on the Calendar now.` : ''}`, 'blue', icon.repeat);
+    }
+    toast('Nice work', isMeeting(t) && attendeesOf(t).length ? 'Everyone in the meeting has been notified.' : t.created_by !== state.me.id ? `${person(t.created_by).full_name} has been notified.` : isMeeting(t) ? 'Meeting marked as done.' : 'Task completed.', 'green', icon.check);
+    if (await linked) updateCounts();
+  } catch (e) { fail(e); show(); }
 }
 
 // ---------- remarks ----------
@@ -1517,27 +1577,33 @@ function renderRemarks(t, ov) {
   });
   $('[data-r-block]', el).addEventListener('change', (e) => $$('.cp-block', el).forEach((x) => { x.hidden = !e.target.checked; }));
   const done = () => { ov._redraw ? ov._redraw() : renderRemarks(byId(state.tasks, t.id) || t, ov); redrawPage(); updateCounts(); };
-  $('[data-r-post]', el).addEventListener('click', async (e) => {
-    const box = $('[data-r-body]', el), body = box.value.trim(), btn = e.currentTarget;
+  $('[data-r-post]', el).addEventListener('click', async () => {
+    const box = $('[data-r-body]', el), body = box.value.trim();
     if (!body) { box.focus(); return toast('Write a remark first', '', 'orange', icon.chat); }
     const blocker = $('[data-r-block]', el).checked, hold = blocker && $('[data-r-hold]', el)?.checked;
-    btn.disabled = true;
+    const r = { id: newId(), task_id: t.id, body, kind: blocker ? 'blocker' : 'note', reason: blocker ? $('[data-r-reason]', el).value : null, tagged: [...tags] };
+    const saved = saves.add('remarks', { ...r, author_id: state.me.id, created_at: stamp(), resolved_at: null, resolved_by: null }, () => store.addRemark(r), { after: t.id });
+    box.value = '';
+    done();
     try {
-      const r = await store.addRemark({ task_id: t.id, body, kind: blocker ? 'blocker' : 'note', reason: blocker ? $('[data-r-reason]', el).value : null, tagged: [...tags] });
-      if (!state.remarks.some((x) => x.id === r.id)) state.remarks.push(r);
-      box.value = '';
-      if (hold) await changeStatus(t.id, 'on_hold');
+      await saved;
+      if (hold) changeStatus(t.id, 'on_hold');
       toast(blocker ? 'Marked as blocked' : 'Remark added', tags.size ? `${tags.size} ${tags.size === 1 ? 'person' : 'people'} notified.` : '', blocker ? 'red' : 'blue', blocker ? icon.alert : icon.chat);
-      done();
-    } catch (ex) { fail(ex); btn.disabled = false; }
+    } catch (ex) {
+      fail(ex); done();
+      const again = $('[data-r-body]', el); if (again && !again.value) again.value = body;   // keep what was written
+    }
   });
   $$('[data-reply]', ov).forEach((b) => b.addEventListener('click', () => { const x = $('[data-r-body]', el); x.scrollIntoView({ block: 'center', behavior: 'smooth' }); x.focus({ preventScroll: true }); }));
   $$('[data-resolve]', ov).forEach((b) => b.addEventListener('click', async () => {
-    try { await resolveBlocker(b.dataset.resolve); done(); } catch (ex) { fail(ex); }
+    const saved = resolveBlocker(b.dataset.resolve); done();
+    try { await saved; } catch (ex) { fail(ex); done(); }
   }));
   $$('[data-del-remark]', el).forEach((b) => b.addEventListener('click', async () => {
     if (!await confirmDialog({ title: 'Delete this remark?', body: 'It will be removed for everyone.' })) return;
-    try { await store.deleteRemark(b.dataset.delRemark); state.remarks = state.remarks.filter((x) => x.id !== b.dataset.delRemark); done(); } catch (ex) { fail(ex); }
+    const id = b.dataset.delRemark, gone = saves.remove('remarks', id, () => store.deleteRemark(id));
+    done();
+    try { await gone; } catch (ex) { fail(ex); done(); }
   }));
 }
 function remarkItem(r) {
@@ -1557,7 +1623,7 @@ async function loadHistory(t, ov) {
   const el = $('[data-history]', ov);
   if (!el) return;
   let ev = [];
-  try { ev = await store.listTaskEvents(t.id); } catch {}
+  try { await saves.settled(t.id); ev = await store.listTaskEvents(t.id); } catch {}
   const row = (tone, title, sub) => `<div class="hist-row"><i class="tone-${tone}"></i><div><b>${esc(title)}</b><span>${esc(sub)}</span></div></div>`;
   const by = (id, at) => `${id ? (id === state.me.id ? 'You' : person(id).full_name.split(' ')[0]) + ', ' : ''}${fmtWhen(at)}`;
   const moves = ev.filter((e) => e.from_status || e.to_status !== 'not_started');
@@ -1637,14 +1703,15 @@ function openTask(t) {
     };
     const saveDates = async (c, patch) => {
       if (Object.keys(patch).every((k) => (patch[k] || null) === (c[k] || null))) return;
+      const shown = () => { if (ov.isConnected) { drawDates(live()); loadHistory(live(), ov); reminders?.redraw(); $('[data-td-date]', ov)?.focus(); } route(); };
+      const saved = saveTask(c.id, patch);
+      shown();
       try {
-        Object.assign(c, await store.updateTask(c.id, patch));
+        await saved;
         const mine = reminderSelection(c.id, state.me.id);   // "1 hour before" moves along with the date
-        if (state.remindersReady && mine.offsets.size && c.due_date) await syncReminders(c, state.me.id, mine);
+        if (state.remindersReady && mine.offsets.size && c.due_date) await syncReminders(live(), state.me.id, mine);
         toast('Date saved', '', 'green', icon.check, { ms: 3000 });
-      } catch (ex) { fail(ex); }
-      if (ov.isConnected) { drawDates(live()); loadHistory(live(), ov); reminders?.redraw(); $('[data-td-date]', ov)?.focus(); }
-      route();
+      } catch (ex) { fail(ex); shown(); }
     };
     ov._redraw();
     bindTodoButton(t, ov);
@@ -1659,13 +1726,15 @@ function openTask(t) {
 async function deleteTaskAsk(t) {
   const subs = state.tasks.filter((x) => x.parent_id === t.id).length;
   if (!await confirmDialog({ title: t.parent_id ? 'Delete this sub-task?' : 'Delete this task?', body: `"${t.title}"${subs ? `, its ${subs} sub-task${subs === 1 ? '' : 's'},` : ''} and the remarks and history will be removed for everyone.` })) return;
+  const subIds = state.tasks.filter((x) => x.parent_id === t.id).map((x) => x.id);
+  const subsGone = Promise.all(subIds.map(removeTask)); subsGone.catch(() => {});
+  const gone = saves.remove('tasks', t.id, async () => { await subsGone; await store.deleteTask(t.id); });
+  closeSheet(); route();
   try {
-    for (const x of state.tasks.filter((y) => y.parent_id === t.id)) await store.deleteTask(x.id);
-    await store.deleteTask(t.id);
-    state.tasks = state.tasks.filter((x) => x.id !== t.id && x.parent_id !== t.id);
-    state.remarks = state.remarks.filter((x) => x.task_id !== t.id);
-    closeSheet(); route(); toast(t.parent_id ? 'Sub-task deleted' : 'Task deleted', '', 'gray', icon.trash);
-  } catch (ex) { fail(ex); }
+    await gone;
+    state.remarks = state.remarks.filter((x) => x.task_id !== t.id && !subIds.includes(x.task_id));
+    toast(t.parent_id ? 'Sub-task deleted' : 'Task deleted', '', 'gray', icon.trash);
+  } catch (ex) { fail(ex); route(); }
 }
 // "Today, 6:10 PM", "Yesterday, 6:10 PM" or "14 Dec, 4:40 PM".
 const fmtWhen = (iso) => {
@@ -1743,7 +1812,7 @@ function openTaskEditor(t = null, prefill = {}, opts = {}) {
   const blank = { title: '', description: '', priority: 'medium', status: 'not_started', due_date: '', links: [], platform_id: null, assigned_to: isManager() ? '' : state.me.id, task_type: 'task', attendees: [] };
   if (restored && draft.task_type === 'meeting' && !canCreateMeeting()) draft.task_type = 'task';
   if (restored && !isManager()) draft.assigned_to = state.me.id;
-  const data = t || { ...blank, ...(restored ? draft : {}), ...prefill };
+  const data = t ? { ...t, ...prefill } : { ...blank, ...(restored ? draft : {}), ...prefill };
   const lockRepeat = editing && t.created_by !== state.me.id && !isAdmin();
   const days = new Set(repeatDays({ repeat: 'weekly', repeat_days: data.repeat_days }) || [isoDow(data.due_date)]);
   let daysTouched = !!(data.repeat_days && data.repeat_days.length);
@@ -1755,6 +1824,7 @@ function openTaskEditor(t = null, prefill = {}, opts = {}) {
   const newHead = (m) => dup ? (m ? 'Duplicate meeting' : 'Duplicate task') : (m ? 'New meeting' : 'New task');
   openSheet(`${sheetHead(editing ? (kind === 'meeting' ? 'Edit meeting' : 'Edit task') : newHead(kind === 'meeting'))}
     <form id="task-form" novalidate><div class="sheet-body">
+      <div class="error on-top" id="t-error" role="alert">${esc(opts.error || '')}</div>
       ${dup ? `<div class="draft-note">${icon.copy(15)}<span>Copied from another task. Change anything you need, then create it.</span></div>` : ''}
       ${restored ? `<div class="draft-note" id="draft-note">${icon.clock(15)}<span>Picked up where you left off${draft.saved_at ? ` · saved ${esc(fmtDateTime(draft.saved_at))}` : ''}</span><button type="button" class="draft-discard" id="draft-discard">Start fresh</button></div>` : ''}
       ${showType ? `<div class="field">
@@ -1792,7 +1862,6 @@ function openTaskEditor(t = null, prefill = {}, opts = {}) {
         <div id="links">${(data.links || []).map(linkRow).join('')}</div></div>
       <div data-reminders ${t && nextReminder(t) ? '' : 'hidden'}></div>
       <div class="more-row"><button type="button" class="btn" id="add-link">${icon.link(16)}Add link</button><button type="button" class="btn" id="add-rem" ${state.remindersReady && !(t && nextReminder(t)) ? '' : 'hidden'}>${icon.bell(16)}Set reminder</button></div>
-      <div class="error" id="t-error"></div>
     </div>
     <div class="sheet-foot">
       <span class="foot-note" id="t-foot" aria-live="polite"></span><span class="grow"></span>
@@ -1870,7 +1939,7 @@ function openTaskEditor(t = null, prefill = {}, opts = {}) {
       const pool = state.profiles.filter((pp) => pp.active && pp.id !== owner && !attendees.has(pp.id)).sort((a, b) => a.full_name.localeCompare(b.full_name));
       if (!pool.length) return toast('Everyone is already added', '', 'blue', icon.people);
       openMenu(e.currentTarget, pool.map((pp) => ({ label: pp.full_name, hint: orgLine(pp, pp.title || roleLabel(pp.role)), ic: false,
-        onClick: () => { attendees.add(pp.id); drawPeople(); } })), { title: 'Add to meeting', search: true, minWidth: 300 });
+        onClick: () => { attendees.add(pp.id); clearFormError(ov); drawPeople(); } })), { title: 'Add to meeting', search: true, minWidth: 300 });
     });
     const applyKind = () => {
       const m = kind === 'meeting';
@@ -1882,7 +1951,7 @@ function openTaskEditor(t = null, prefill = {}, opts = {}) {
       $$('[data-kind]', ov).forEach((b) => { const on = b.dataset.kind === kind; b.classList.toggle('active', on); b.setAttribute('aria-checked', String(on)); });
       drawPeople(); renderPlat(); rem?.redraw(); footNote();
     };
-    $$('[data-kind]', ov).forEach((b) => b.addEventListener('click', () => { kind = b.dataset.kind; applyKind(); }));
+    $$('[data-kind]', ov).forEach((b) => b.addEventListener('click', () => { kind = b.dataset.kind; clearFormError(ov); applyKind(); }));
     // Status and priority: a row of coloured buttons, each driving a hidden field.
     $$('.st-seg', ov).forEach((seg) => {
       const bs = $$('.st-opt', seg);
@@ -1932,8 +2001,9 @@ function openTaskEditor(t = null, prefill = {}, opts = {}) {
         const ti = $('.tp-btn', ov); ti.classList.add('flash'); setTimeout(() => ti.classList.remove('flash'), 1400);
         toast('Due time set to ' + fmtTime($('#t-time', ov).value) + ' today', 'Change the date or time if needed; the reminder follows it.', 'blue', icon.clock);
       },
-      assigneeId,
+      assigneeId, chosen: opts.reminders,
     });
+    if (opts.reminders?.sel.offsets.size || opts.reminders?.sel.customs.length) { $('[data-reminders]', ov).hidden = false; $('#add-rem', ov).hidden = true; }
     applyKind();
     $('#t-assignee', ov).addEventListener('change', () => { renderPlat(); rem.redraw(); footNote(); });
     ['#t-due', '#t-time'].forEach((sel) => ['change', 'input'].forEach((ev) => $(sel, ov).addEventListener(ev, () => {
@@ -2015,48 +2085,83 @@ function openTaskEditor(t = null, prefill = {}, opts = {}) {
       creating = true; draftOn = false;
       const kept = snapshotDraft();
       writeTaskDraft(null);
-      try {
-        const n = await store.createTask(payload);
-        if (!byId(state.tasks, n.id)) state.tasks.unshift(n);
-        await rem.save(n);
-        route();
-        toast(isMeeting(n) ? 'Meeting saved' : 'Task saved', n.assigned_to === state.me.id ? 'Created when you closed the form.' : `Created for ${person(n.assigned_to).full_name} when you closed the form.`, 'green', icon.check, {
-          ms: 3500, action: 'Undo', onAction: async () => {
-            try { await store.deleteTask(n.id); state.tasks = state.tasks.filter((x) => x.id !== n.id); if (kept) writeTaskDraft(kept); route(); openTaskEditor(); } catch (ex) { fail(ex); }
-          },
-        });
-      } catch (ex) { if (kept) writeTaskDraft(kept); fail(ex); }
+      const { row, saved } = createTask(payload);
+      setTimeout(route);
+      toast(isMeeting(row) ? 'Meeting saved' : 'Task saved', row.assigned_to === state.me.id ? 'Created when you closed the form.' : `Created for ${person(row.assigned_to).full_name} when you closed the form.`, 'green', icon.check, {
+        ms: 3500, action: 'Undo', onAction: async () => {
+          const gone = removeTask(row.id);
+          if (kept) writeTaskDraft(kept);
+          route(); openTaskEditor();
+          try { await gone; } catch (ex) { fail(ex); updateCounts(); }
+        },
+      });
+      try { await rem.save(await saved); redrawQuietly(); } catch (ex) {
+        if (kept && !draftHasContent(readTaskDraft())) writeTaskDraft(kept);
+        notSaved(ex, isMeeting(row) ? 'Meeting not created' : 'Task not created', (error) => openTaskEditor(null, kept || {}, { ...opts, error }));
+      }
     };
     $('#task-form', ov).addEventListener('submit', async (e) => {
       e.preventDefault();
-      const err = $('#t-error', ov);
+      if (creating) return;   // a double click
       const { payload, error, focus } = buildPayload();
-      if (error) { err.textContent = error; if (focus && focus !== '#t-title') $(focus, ov)?.focus(); return; }
-      const btn = $('button[type=submit]', ov); btn.disabled = true;
-      creating = true; ov._onDismiss = null;
-      try {
-        if (editing) {
-          const u = await store.updateTask(t.id, payload);
-          Object.assign(byId(state.tasks, t.id), u);
-          if (u.status === 'completed') await completeLinkedTodos(t.id);
-          await rem.save(byId(state.tasks, t.id));
-          toast(kind === 'meeting' ? 'Meeting updated' : 'Task updated', '', 'blue', icon.check);
-        } else {
-          const n = await store.createTask(payload);
-          clearTimeout(draftTimer); draftOn = false; if (!dup) writeTaskDraft(null);
-          if (!byId(state.tasks, n.id)) state.tasks.unshift(n);
-          await rem.save(n);
-          const a = person(n.assigned_to);
-          const later = isUpcomingRepeat(n) ? ` It shows in the list from ${fmtDate(n.due_date)}, and on the Calendar now.` : '';
-          if (isMeeting(n)) { toast('Meeting created', `Added to the list of ${namesLine(attendeesOf(n))}.${later}`, 'green', icon.people); closeSheet(); route(); return; }
-          toast('Task created', (n.assigned_to === state.me.id ? (later ? 'Repeats are added to your list on the day they\'re due.' : 'Added to your list.') : `Assigned to ${a.full_name}.`) + later, 'green', icon.check);
-          if (n.assigned_to !== state.me.id && location.hash === '#/tasks') { location.hash = '#/assigned'; closeSheet(); return; }
-        }
+      clearFormError(ov);
+      if (error) return formError(ov, '#t-error', error, focus);
+      // The form closes and the change shows right away. If saving fails, the form comes back as it was.
+      creating = true; draftOn = false; clearTimeout(draftTimer); ov._onDismiss = null;
+      const form = snapshotDraft(), reminders = rem.chosen();
+      if (editing) {
+        const saved = saveTask(t.id, payload);
         closeSheet(); route();
-      } catch (ex) { err.textContent = ex.message; btn.disabled = false; creating = false; if (!editing && !dup) ov._onDismiss = () => autoCreate(); }
+        try {
+          const u = await saved;
+          if (u.status === 'completed') completeLinkedTodos(t.id).then(updateCounts);
+          await rem.save(u);
+          toast(kind === 'meeting' ? 'Meeting updated' : 'Task updated', '', 'blue', icon.check);
+          redrawQuietly();
+        } catch (ex) { notSaved(ex, kind === 'meeting' ? 'Meeting not updated' : 'Task not updated', (error) => { const x = byId(state.tasks, t.id); if (x) openTaskEditor(x, payload, { error, reminders }); }); }
+        return;
+      }
+      if (!dup) writeTaskDraft(null);
+      const { row, saved } = createTask(payload);
+      closeSheet();
+      if (!isMeeting(row) && row.assigned_to !== state.me.id && location.hash === '#/tasks' && isManager()) location.hash = '#/assigned'; else route();
+      try {
+        const n = await saved;
+        const later = isUpcomingRepeat(n) ? ` It shows in the list from ${fmtDate(n.due_date)}, and on the Calendar now.` : '';
+        if (isMeeting(n)) toast('Meeting created', `Added to the list of ${namesLine(attendeesOf(n))}.${later}`, 'green', icon.people);
+        else toast('Task created', (n.assigned_to === state.me.id ? (later ? 'Repeats are added to your list on the day they\'re due.' : 'Added to your list.') : `Assigned to ${person(n.assigned_to).full_name}.`) + later, 'green', icon.check);
+        await rem.save(n);
+        redrawQuietly();
+      } catch (ex) {
+        if (!dup && !proj && !draftHasContent(readTaskDraft()) && !$('#task-form')) writeTaskDraft(form);
+        const { project_id = null, parent_id = null, start_date = null } = payload;
+        notSaved(ex, isMeeting(row) ? 'Meeting not created' : 'Task not created', (error) => openTaskEditor(null, { ...form, ...(proj ? { project_id, parent_id, start_date } : {}) }, { ...opts, error, reminders }));
+      }
     });
   });
 }
+// A save from a form that is already closed did not go through: open the form again with the reason on top,
+// or offer that when something else is open by now.
+function notSaved(ex, title, reopen) {
+  if (ex?.quiet) return;
+  const why = ex?.message || String(ex);
+  route();
+  if (!$('.overlay, .confirm-ov, .fmenu') && !typingInPage()) reopen(`${title}. ${why}`);
+  else toast(title, why, 'red', icon.info, { ms: 12000, action: 'Open form', onAction: () => reopen(`${title}. ${why}`) });
+}
+const redrawQuietly = () => { if (!$('.overlay, .fmenu, .pl-bar.dragging') && !typingInPage() && drawnAs !== drawing()) redrawPage(); };
+// Form errors show in a red bar at the top of the form, with the field they are about outlined.
+function formError(ov, sel, text, field = '') {
+  $(sel, ov).textContent = text;
+  const el = field && $(field, ov); if (!el) return;
+  el.closest('.field')?.classList.add('bad');
+  (el.matches('select.xsel-native') ? el.nextElementSibling : el).focus();
+}
+function clearFormError(ov) {
+  $$('.error.on-top', ov).forEach((e) => { e.textContent = ''; });
+  $$('.field.bad', ov).forEach((f) => f.classList.remove('bad'));
+}
+['input', 'change'].forEach((ev) => document.addEventListener(ev, (e) => { const f = e.target.closest?.('.overlay form'); if (f && $('.error.on-top', f)?.textContent) clearFormError(f); }));
 
 // =====================================================================
 //  Bulk import from a Google Sheet / Excel / CSV
@@ -2631,7 +2736,8 @@ const orgWide = (p) => [p.department_id && deptName(p.department_id), p.team_id 
 // parent_id. A task that has sub-tasks is a heading: only its sub-tasks are counted.
 function projectsReady() { return Array.isArray(state.projects); }
 function projectOf(id) { return (id && byId(state.projects || [], id)) || null; }
-function hasSubs(t) { return !!t.project_id && state.tasks.some((x) => x.parent_id === t.id); }
+const parentIds = fromList(() => state.tasks, (l) => new Set(l.map((x) => x.parent_id).filter(Boolean)));
+function hasSubs(t) { return !!t.project_id && parentIds().has(t.id); }
 function headingView(t) {
   const subs = state.tasks.filter((x) => x.parent_id === t.id), done = subs.filter((x) => x.status === 'completed');
   const [a, b] = spanOfAll(subs.map(taskSpan)), all = done.length === subs.length;
@@ -2798,10 +2904,9 @@ function personMenu(anchor, current, onPick) {
   openMenu(anchor, list.map((p) => ({ label: p.full_name + (p.id === state.me.id ? ' (you)' : ''), hint: p.title || roleLabel(p.role), ic: () => avatar(p, 'sm'), active: p.id === current, onClick: () => onPick(p.id) })), { search: list.length > 7, minWidth: 250 });
 }
 async function saveProjectTask(t, patch) {
-  const old = { ...t };
-  Object.assign(t, patch); route();
-  try { Object.assign(byId(state.tasks, t.id) || t, await store.updateTask(t.id, patch)); } catch (ex) { Object.assign(t, old); fail(ex); }
-  route(); updateCounts();
+  const saved = saveTask(t.id, patch);
+  route();
+  try { await saved; } catch (ex) { fail(ex); route(); }
 }
 function bindProject(p, info, s) {
   const redraw = () => renderProject(p.id), task = (id) => byId(state.tasks, id), dates = (t) => ({ from: t.start_date || t.due_date || '', to: t.due_date || t.start_date || '' });
@@ -2835,14 +2940,16 @@ function bindProject(p, info, s) {
       e.preventDefault();
       const title = input.value.trim(); if (!title) { input.focus(); return; }
       const key = f.dataset.new, parent = key === 'new' ? null : key;
-      $$('button', f).forEach((b) => { b.disabled = true; });
-      try {
-        const n = await store.createTask({ title, assigned_to: addDraft.who, start_date: addDraft.from || null, due_date: addDraft.to || null, project_id: p.id, parent_id: parent });
-        if (!task(n.id)) state.tasks.unshift(n);
-        addDraft = { ...addDraft, title: '', from: '', to: '' };
-        if (location.hash.endsWith(p.id)) again();
-        updateCounts();
-      } catch (ex) { fail(ex); again(); }
+      const was = { ...addDraft, title };
+      const { saved } = createTask({ title, assigned_to: addDraft.who, start_date: addDraft.from || null, due_date: addDraft.to || null, project_id: p.id, parent_id: parent });
+      addDraft = { ...addDraft, title: '', from: '', to: '' };
+      again(); updateCounts();
+      try { await saved; } catch (ex) {
+        fail(ex);
+        if (!location.hash.endsWith(p.id)) return;
+        if (pj.adding === key && !addDraft.title) addDraft = was;   // put the name back to try again
+        redraw(); updateCounts();
+      }
     });
   }
   $('#pj-more')?.addEventListener('click', (e) => openMenu(e.currentTarget, [
@@ -2902,10 +3009,11 @@ function openProjectForm(p = null) {
     <button type="button" class="np-btn" data-w>${avatar(person(x.who), 'sm')}<span>${esc(firstName(person(x.who)))}</span></button><button type="button" class="np-btn np-date ${x.from ? '' : 'is-empty'}" data-d>${icon.cal(14)}<span>${x.from ? esc(spanLabel(x.from, x.to)) : 'Dates'}</span></button>
     <button type="button" class="icon-btn" data-x aria-label="Remove${x.title ? ' ' + esc(x.title) : ''}">${icon.x(15)}</button></div>`;
   openSheet(`${sheetHead(p ? 'Edit project' : 'New project')}<form id="np" novalidate><div class="sheet-body">
+      <div class="error on-top" id="np-err" role="alert"></div>
       <div class="field"><label for="np-name">Project name</label><input class="input" id="np-name" maxlength="120" placeholder="What is the project?" value="${esc(d.name)}"></div>
       <div class="row"><div class="field"><label id="np-ll">Led by</label><button type="button" class="input date-btn" id="np-lead"></button></div><div class="field"><label id="np-dl">Dates</label><button type="button" class="input date-btn" id="np-dates"></button></div></div>
       ${p ? '' : '<div class="field"><label>Tasks</label><div id="np-list"></div></div>'}
-      <div class="error" id="np-err"></div></div>
+      </div>
     <div class="sheet-foot"><span class="foot-note">${p ? '' : 'You can add tasks later too'}</span><span class="grow"></span><button type="button" class="btn" data-close>Cancel</button><button type="submit" class="btn primary">${p ? 'Save changes' : 'Create project'}</button></div></form>`, (ov) => {
     ov.firstElementChild.classList.add('sheet-mid');
     const top = () => {
@@ -2941,14 +3049,15 @@ function openProjectForm(p = null) {
     $('#np', ov).addEventListener('submit', async (e) => {
       e.preventDefault();
       const err = $('#np-err', ov), name = $('#np-name', ov).value.trim();
-      if (!name) { err.textContent = 'Give the project a name.'; $('#np-name', ov).focus(); return; }
+      clearFormError(ov);
+      if (!name) return formError(ov, '#np-err', 'Give the project a name.', '#np-name');
       if (d.tasks.some((t) => !t.title.trim() && t.subs.some((x) => x.title.trim()))) { err.textContent = 'Give every task that has sub-tasks a name.'; return; }
       const out = (x) => ({ title: x.title.trim(), assigned_to: x.who, start_date: x.from || null, due_date: x.to || null }), base = { name, lead_id: d.lead, start_date: d.from || null, end_date: d.to || null };
       const btn = $('button[type=submit]', ov); btn.disabled = true;
       try {
         if (p) { Object.assign(p, await store.updateProject(p.id, base)); closeSheet(); route(); toast('Project updated', '', 'blue', icon.check); return; }
         const id = await store.createProject({ ...base, tasks: d.tasks.filter((t) => t.title.trim()).map((t) => ({ ...out(t), subs: t.subs.filter((x) => x.title.trim()).map(out) })) });
-        [state.projects, state.tasks] = await Promise.all([store.listProjects(), store.listTasks()]);
+        [state.projects] = await Promise.all([store.listProjects(), loadTasks()]);
         closeSheet(); location.hash = '#/projects/' + encodeURIComponent(id); updateCounts();
         toast('Project created', projectInfo(projectOf(id)).people.length > 1 ? 'Everyone in it has been told.' : '', 'green', icon.check);
       } catch (ex) { err.textContent = ex.message; btn.disabled = false; }
@@ -3230,18 +3339,27 @@ const DEFAULT_LIST = { id: '', name: 'My Tasks' };
 const todoListOf = (t) => (t.list_id && state.todoLists?.some((l) => l.id === t.list_id)) ? t.list_id : '';
 const openDone = new Set();   // lists whose Completed section is open
 async function renderTodos() {
+  const known = state.todoLists !== undefined && !state.personalError;
+  if (known) drawTodos();   // show what we have while checking for news
+  const seen = () => JSON.stringify([state.todos, state.todoLists, DEFAULT_LIST.name, state.personalError]);
+  const before = known ? seen() : null, since = performance.now();
   try {
     const [todos, lists, defName] = await Promise.all([store.listTodos(), store.listTodoLists ? store.listTodoLists().catch(() => null) : null,
       store.getDefaultListName ? store.getDefaultListName().catch(() => '') : '']);
     DEFAULT_LIST.name = defName || 'My Tasks';
-    state.todos = todos; state.todoLists = lists; state.personalError = '';
+    if (location.hash !== '#/todo') return;
+    state.todos = saves.merge('todos', todos, since); state.todoLists = lists; state.personalError = '';
   } catch (e) { state.personalError = e.message; }
   // Tasks completed elsewhere tick their linked to-dos.
   for (const td of state.todos) {
     const task = td.task_id && !td.done ? byId(state.tasks, td.task_id) : null;
     if (task && task.status === 'completed') await completeLinkedTodos(task.id);
   }
+  if (location.hash !== '#/todo' || before === seen()) return;
+  // Something is new: draw again, keeping a to-do that is being typed.
+  const typed = $$('.tl-input').filter((i) => i.value).map((i) => [i.closest('[data-list]').dataset.list, i.value, i === document.activeElement]);
   drawTodos();
+  typed.forEach(([list, v, on]) => { const i = $(`[data-list="${list}"] .tl-input`); if (i) { i.value = v; if (on) i.focus(); } });
 }
 // To-do list widths: remembered per list on this device (drag the card's right edge or pick one from the list menu).
 const TL_WIDTHS = [{ label: 'Narrow', px: 300 }, { label: 'Medium', px: 360 }, { label: 'Wide', px: 480 }, { label: 'Extra wide', px: 640 }];
@@ -3299,6 +3417,12 @@ function drawTodos() {
 function bindTodos(hasPending) {
   const view = $('#view');
   const refresh = () => { drawTodos(); updateCounts(); };
+  const redraw = () => { if (location.hash === '#/todo') refresh(); else updateCounts(); };   // after a save: the page may have changed
+  // Shows a change at once and takes it back if it could not be saved.
+  const change = async (id, patch) => {
+    const saved = saveTodo(id, patch); refresh();
+    try { await saved; return true; } catch (ex) { fail(ex); redraw(); return false; }
+  };
   const newList = async () => {
     const name = await promptDialog({ title: 'New list', placeholder: 'e.g. Calls to make', confirm: 'Create list', single: true });
     if (!name?.trim()) return;
@@ -3317,8 +3441,10 @@ function bindTodos(hasPending) {
       const open = state.todos.filter((t) => todoListOf(t) === listId && !t.done && !t.pending);
       const top = open.length ? Math.min(...open.map((t) => t.position)) - 1 : Date.now() / 1000;
       input.value = '';
-      try { const t = await store.addTodo(title, top, null, listId || null); state.todos.push(t); refresh(); $(`[data-list="${listId}"] .tl-input`)?.focus(); }
-      catch (ex) { input.value = title; fail(ex); }
+      const box = () => $(`[data-list="${listId}"] .tl-input`);
+      const { saved } = createTodo(title, top, null, listId || null);
+      refresh(); box()?.focus();
+      try { await saved; } catch (ex) { const typed = box()?.value; redraw(); if (box()) box().value = typed || title; fail(ex); }
     });
     // rename
     const nm = $('[data-rename]', cardEl);
@@ -3344,7 +3470,8 @@ function bindTodos(hasPending) {
         { label: `Clear completed (${done.length})`, ic: icon.check, onClick: async () => {
           if (!done.length) return toast('Nothing to clear', '', 'gray', icon.check);
           if (!await confirmDialog({ title: `Clear ${done.length} completed to-do${done.length === 1 ? '' : 's'}?`, confirm: 'Clear' })) return;
-          try { for (const t of done) await store.deleteTodo(t.id); state.todos = state.todos.filter((t) => !done.includes(t)); refresh(); } catch (ex) { fail(ex); }
+          const gone = Promise.all(done.map((t) => removeTodo(t.id))); refresh();
+          try { await gone; } catch (ex) { fail(ex); redraw(); }
         } },
         ...(listId ? [{ label: 'Delete list', ic: icon.trash, danger: true, onClick: async () => {
           const n = state.todos.filter((t) => t.list_id === listId).length;
@@ -3382,30 +3509,30 @@ function bindTodos(hasPending) {
     const id = li.dataset.todo; const t = byId(state.todos, id);
     $('[data-toggle]', li).addEventListener('click', async () => {
       li.classList.add('ticking');
+      const done = !t.done, saved = saveTodo(id, { done, ...(done && hasPending ? { pending: false } : {}) });
+      if (done) chime('green');
+      setTimeout(redraw, done ? 420 : 0);
       try {
-        Object.assign(t, await store.updateTodo(id, { done: !t.done, ...(t.done ? {} : hasPending ? { pending: false } : {}) }));
-        if (t.done) chime('green');
-        const task = t.done && t.task_id ? byId(state.tasks, t.task_id) : null;
+        await saved;
+        const task = done && t.task_id ? byId(state.tasks, t.task_id) : null;
         if (task && task.status !== 'completed') {
           if (canChangeStatus(task)) await changeStatus(task.id, 'completed');
           else toast('To-do done', 'The task itself stays open: only the assignee or the person who created it can complete it.', 'orange', icon.lock);
         }
-        setTimeout(refresh, t.done ? 420 : 0);
-      } catch (ex) { li.classList.remove('ticking'); fail(ex); }
+      } catch (ex) { fail(ex); redraw(); }
     });
     $('[data-pend]', li)?.addEventListener('click', async () => {
       const why = await askWhy(t); if (why === null) return;
-      try { Object.assign(t, await store.updateTodo(id, { pending: true, pending_note: why, pending_at: new Date().toISOString() })); refresh(); toast('Moved to Pending', why || '', 'orange', icon.clock); } catch (ex) { fail(ex); }
+      if (await change(id, { pending: true, pending_note: why, pending_at: stamp() })) toast('Moved to Pending', why || '', 'orange', icon.clock);
     });
-    $('[data-unpend]', li)?.addEventListener('click', async () => {
-      try { Object.assign(t, await store.updateTodo(id, { pending: false })); refresh(); } catch (ex) { fail(ex); }
-    });
+    $('[data-unpend]', li)?.addEventListener('click', () => change(id, { pending: false }));
     const why = $('[data-why]', li);
-    why?.addEventListener('click', async () => { const v = await askWhy(t); if (v === null) return; try { Object.assign(t, await store.updateTodo(id, { pending_note: v })); refresh(); } catch (ex) { fail(ex); } });
+    why?.addEventListener('click', async () => { const v = await askWhy(t); if (v !== null) change(id, { pending_note: v }); });
     $('[data-open-task]', li)?.addEventListener('click', () => openTask(byId(state.tasks, li.querySelector('[data-open-task]').dataset.openTask)));
     $('[data-del]', li).addEventListener('click', async () => {
       li.classList.add('removing');
-      try { await store.deleteTodo(id); state.todos = state.todos.filter((x) => x.id !== id); setTimeout(refresh, 180); } catch (ex) { li.classList.remove('removing'); fail(ex); }
+      const gone = removeTodo(id); setTimeout(redraw, 180);
+      try { await gone; } catch (ex) { fail(ex); redraw(); }
     });
     const title = $('[data-edit]', li);
     const startEdit = () => {
@@ -3418,8 +3545,9 @@ function bindTodos(hasPending) {
         if (fin) return; fin = true;
         const v = ed.value.trim();
         if (!ok || !v || v === t.title) { ed.replaceWith(title); return; }
-        try { Object.assign(t, await store.updateTodo(id, { title: v })); title.textContent = v; } catch (ex) { fail(ex); }
-        ed.replaceWith(title);
+        const saved = saveTodo(id, { title: v });
+        title.textContent = v; ed.replaceWith(title);
+        try { await saved; } catch (ex) { fail(ex); redraw(); }
       };
       ed.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); finish(true); } if (e.key === 'Escape') { e.stopPropagation(); finish(false); } });
       ed.addEventListener('blur', () => finish(true));
@@ -3459,8 +3587,9 @@ function bindTodos(hasPending) {
     if (np !== t.position) patch.position = np;
     if ((t.list_id || '') !== listId) patch.list_id = listId || null;
     if (!Object.keys(patch).length) return;
-    try { Object.assign(t, await store.updateTodo(t.id, patch)); if ('list_id' in patch) { refresh(); toast('Moved', `To ${(listId ? byId(state.todoLists, listId) : DEFAULT_LIST).name}`, 'blue', icon.list); } }
-    catch (ex) { fail(ex); refresh(); }
+    const saved = saveTodo(t.id, patch); if ('list_id' in patch) refresh();
+    try { await saved; if ('list_id' in patch) { toast('Moved', `To ${(listId ? byId(state.todoLists, listId) : DEFAULT_LIST).name}`, 'blue', icon.list); } }
+    catch (ex) { fail(ex); redraw(); }
   };
 }
 
@@ -4090,24 +4219,23 @@ async function moveTaskTo(id, iso) {
   if (!t || t.due_date === iso) return;
   if (!canEditTask(t)) { toast('Only the person who created this task can change its date', '', 'gray', icon.lock); return; }
   const prev = t.due_date;
-  t.due_date = iso; renderCalendar();
+  const show = () => { if (location.hash === '#/calendar') renderCalendar(); updateCounts(); };
+  const move = async (day) => {
+    const saved = saveTask(id, { due_date: day }); show();
+    const now = await saved;
+    if (now) await syncReminders(now, state.me.id, reminderSelection(id, state.me.id)).catch(() => {});
+  };
   try {
-    Object.assign(t, await store.updateTask(id, { due_date: iso }));
-    try { await syncReminders(t, state.me.id, reminderSelection(t.id, state.me.id)); } catch {}
-    const undo = async () => { try { t.due_date = prev; Object.assign(t, await store.updateTask(id, { due_date: prev })); await syncReminders(t, state.me.id, reminderSelection(t.id, state.me.id)).catch(() => {}); } catch (e) { fail(e); } if (location.hash === '#/calendar') renderCalendar(); };
+    await move(iso);
+    const undo = () => move(prev).catch((e) => { fail(e); show(); });
     toast('Due date moved', `"${t.title}" is now due ${fmtDate(iso)}.`, 'blue', icon.cal, { action: 'Undo', onAction: undo });
-  } catch (e) { t.due_date = prev; fail(e); renderCalendar(); }
+  } catch (e) { fail(e); show(); }
 }
 
 // =====================================================================
 //  Reminders
 // =====================================================================
 const REMIND_OFFSETS = [[0, 'At due time'], [5, '5 min before'], [15, '15 min before'], [60, '1 hour before'], [1440, '1 day before']];
-async function loadReminders() {
-  state.reminders = await store.listReminders().catch(() => []);
-  // listReminders returns [] both when empty and before migration 009; tasks.due_time tells us which.
-  state.remindersReady = store.mode === 'demo' || state.tasks.some((t) => 'due_time' in t) || state.reminders.length > 0;
-}
 const myReminders = (taskId, userId = state.me.id) => state.reminders.filter((r) => r.task_id === taskId && r.user_id === userId);
 const nextReminder = (t) => myReminders(t.id).filter((r) => !r.sent_at && new Date(r.remind_at) > new Date()).sort((a, b) => a.remind_at.localeCompare(b.remind_at))[0];
 
@@ -4139,10 +4267,10 @@ const askDesktopAlerts = () => { if ('Notification' in window && Notification.pe
 
 // The reminders field. getDue() gives { date, time } from the form or task;
 // opts.assignee (id) shows "Also remind ..." for the task's creator.
-function mountReminders(box, { task, getDue, live = false, assigneeId = null, needDue = null }) {
-  const sel = reminderSelection(task?.id, state.me.id);
+function mountReminders(box, { task, getDue, live = false, assigneeId = null, needDue = null, chosen = null }) {
+  const sel = chosen?.sel || reminderSelection(task?.id, state.me.id);
   const aId0 = task ? task.assigned_to : null;
-  let alsoAssignee = !!(task && aId0 !== state.me.id && myReminders(task.id, aId0).some((r) => r.created_by === state.me.id));
+  let alsoAssignee = chosen ? chosen.alsoAssignee : !!(task && aId0 !== state.me.id && myReminders(task.id, aId0).some((r) => r.created_by === state.me.id));
   let adding = false;
   const draw = () => {
     if (!state.remindersReady) { box.innerHTML = ''; return; }
@@ -4196,7 +4324,7 @@ function mountReminders(box, { task, getDue, live = false, assigneeId = null, ne
     } catch (ex) { fail(ex); }
   };
   draw();
-  return { redraw: draw, save };
+  return { redraw: draw, save, chosen: () => ({ sel, alsoAssignee }) };
 }
 
 // Read a typed time: "2", "230", "2:30", "230p", "2:30 pm", "14:30", "1430", "9a", "noon".
@@ -4334,16 +4462,16 @@ function todoButton(t) {
 }
 function bindTodoButton(t, ov) {
   $('[data-go-todo]', ov)?.addEventListener('click', () => closeSheet());
-  $('[data-add-todo]', ov)?.addEventListener('click', async (e) => {
-    e.currentTarget.disabled = true;
+  $('[data-add-todo]', ov)?.addEventListener('click', async () => {
+    const draw = () => { updateCounts(); if (!$('[data-todo-row]', ov)) return; $('[data-todo-row]', ov).outerHTML = todoButton(t); bindTodoButton(t, ov); };
+    const open = state.todos.filter((x) => !x.done && !x.pending);
+    const top = open.length ? Math.min(...open.map((x) => x.position)) - 1 : Date.now() / 1000;
+    const { saved } = createTodo(t.title.slice(0, 300), top, t.id);
+    draw();
     try {
-      const open = state.todos.filter((x) => !x.done && !x.pending);
-      const top = open.length ? Math.min(...open.map((x) => x.position)) - 1 : Date.now() / 1000;
-      const td = await store.addTodo(t.title.slice(0, 300), top, t.id);
-      state.todos.push(td); updateCounts();
-      $('[data-todo-row]', ov).outerHTML = todoButton(t); bindTodoButton(t, ov);
+      await saved;
       toast('Added to your To-do', t.title, 'green', icon.list);
-    } catch (ex) { fail(ex); }
+    } catch (ex) { fail(ex); draw(); }
   });
 }
 
@@ -4414,6 +4542,7 @@ function openInvite(presetDept = '', presetTeam = '') {
   const dept = admin ? (presetDept || state.departments[0]?.id || '') : state.me.department_id;
   openSheet(`${sheetHead('Add a person')}
     <form id="inv-form" novalidate><div class="sheet-body">
+      <div class="error on-top" id="i-error" role="alert"></div>
       <div class="notice">${icon.info(18)}<div>They will activate their own account with this email and choose a password. Nobody else can sign up.</div></div>
       <div class="row">
         <div class="field"><label>Full name</label><input class="input" id="i-name" placeholder="Full name"></div>
@@ -4431,7 +4560,7 @@ function openInvite(presetDept = '', presetTeam = '') {
       </div>
       <label class="check-row"><input type="checkbox" id="i-now" checked> <span><b>Activate account now</b><br><span class="small muted">Create their login immediately with a temporary password (copied for you to share).</span></span></label>
       <div class="field" id="i-pw-wrap"><label>Temporary password</label><input class="input" id="i-pw" autocomplete="off"></div>
-      <div class="error" id="i-error"></div>
+      
     </div><div class="sheet-foot"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary" type="submit">Add person</button></div></form>`, (ov) => {
     $('#i-dept', ov).addEventListener('change', (e) => { $('#i-team', ov).innerHTML = teamOptions(e.target.value); });
     $('#i-pw', ov).value = genPassword();
@@ -4439,8 +4568,8 @@ function openInvite(presetDept = '', presetTeam = '') {
     $('#inv-form', ov).addEventListener('submit', async (e) => {
       e.preventDefault();
       const email = $('#i-email', ov).value.trim();
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { $('#i-error', ov).textContent = 'Enter a valid email.'; return; }
-      if ($('#i-now', ov).checked && $('#i-pw', ov).value.length < 8) { $('#i-error', ov).textContent = 'Use a temporary password of at least 8 characters.'; return; }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return formError(ov, '#i-error', 'Enter a valid email.', '#i-email');
+      if ($('#i-now', ov).checked && $('#i-pw', ov).value.length < 8) return formError(ov, '#i-error', 'Use a temporary password of at least 8 characters.', '#i-pw');
       try {
         await store.createInvitation({
           email, full_name: $('#i-name', ov).value.trim(), title: $('#i-title', ov).value.trim(),
