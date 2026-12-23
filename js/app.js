@@ -117,6 +117,16 @@ const icon = {
   mail: (s) => I('<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3.5 6.5L12 13l8.5-6.5"/>', s),
   download: (s) => I('<path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/>', s),
   print: (s) => I('<path d="M7 9V4h10v5"/><rect x="4" y="9" width="16" height="8" rx="2"/><path d="M7 14h10v6H7z"/>', s),
+  bold: (s) => I('<path d="M7.5 5h5.2a3.4 3.4 0 010 6.8H7.5zM7.5 11.8h6.2a3.6 3.6 0 010 7.2H7.5z"/>', s),
+  italic: (s) => I('<path d="M10.5 5H17M7 19h6.5M14 5l-4 14"/>', s),
+  underline: (s) => I('<path d="M7.5 4.5v6.2a4.5 4.5 0 009 0V4.5M6 20h12"/>', s),
+  strike: (s) => I('<path d="M4.5 12h15M16.5 7.6C16 5.8 14.3 5 12.2 5 9.7 5 7.8 6.2 7.8 8.3c0 1.6 1 2.7 3 3.7M7.3 15.8C7.7 17.9 9.5 19 12 19c2.7 0 4.6-1.2 4.6-3.5 0-1.5-.7-2.6-2-3.5"/>', s),
+  heading: (s) => I('<path d="M6.5 5v14M17.5 5v14M6.5 12h11"/>', s),
+  textColor: (s) => I('<path d="M7 15l5-11 5 11M8.8 11.3h6.4"/><path class="ink" d="M5 20h14" stroke-width="3"/>', s),
+  marker: (s) => I('<path d="M9 13.5l7.5-8.5 3.5 3-7.5 8.5H9z"/><path class="ink" d="M5 20h14" stroke-width="3"/>', s),
+  bullets: (s) => I('<path d="M9.5 6H20M9.5 12H20M9.5 18H20"/><path d="M4.8 6h.01M4.8 12h.01M4.8 18h.01" stroke-width="3"/>', s),
+  numbers: (s) => I('<path d="M10.5 6H20M10.5 12H20M10.5 18H20"/><path d="M4 4.8L5.5 4v5M4 15.3c.3-.8 2.5-.9 2.5.5 0 1-2.5 2-2.5 3.2h2.7" stroke-width="1.6"/>', s),
+  clearFormat: (s) => I('<path d="M6 5h12M12 5l-2.5 14M15 15l5 5M20 15l-5 5"/>', s),
   arrow: (s) => I('<path d="M7 17L17 7M9 7h8v8"/>', s),
   info: (s) => I('<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>', s),
   gear: (s) => I('<circle cx="12" cy="12" r="3"/><path d="M12 2.5v2.2M12 19.3v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6"/><circle cx="12" cy="12" r="6.5"/>', s),
@@ -3576,6 +3586,154 @@ function renderReports() {
 // =====================================================================
 //  Personal notes (private to each person), with autosave
 // =====================================================================
+// A note without formatting is stored as plain text, as it always was. One with formatting is
+// stored as RICH + a small, cleaned set of HTML tags, so notes.body needs no database change.
+const RICH = '<!--rich-->';
+const NOTE_MAX = 50000; // same limit as the check on notes.body
+// Colours are saved as these exact values. look.css matches on them to show a readable shade in dark mode.
+const INKS = [['Default', '#000000'], ['Red', '#c62645'], ['Orange', '#b85410'], ['Green', '#1c7d4d'], ['Blue', '#2563c9'], ['Purple', '#6a45d1'], ['Gray', '#6b6575']];
+const MARKS = [['None', '#ffffff'], ['Yellow', '#f8e6a0'], ['Green', '#c6ebd3'], ['Blue', '#cfe2fd'], ['Pink', '#fbd3dc'], ['Purple', '#ddd3fb']];
+const toHex = (c) => { const m = /^rgb\((\d+), ?(\d+), ?(\d+)\)$/.exec(c || ''); return (m ? '#' + m.slice(1).map((x) => (+x).toString(16).padStart(2, '0')).join('') : c || '').toLowerCase(); };
+const inkOf = (el) => { const c = toHex(el.getAttribute?.('color') || el.style?.color); return INKS.some(([, v]) => v === c) ? c : ''; };
+const markOf = (el) => { const c = toHex(el.style?.backgroundColor); return MARKS.some(([, v]) => v === c) ? c : ''; };
+const NOTE_BLOCKS = { P: 'div', DIV: 'div', H1: 'h3', H2: 'h3', H3: 'h3', H4: 'h3', H5: 'h3', H6: 'h3', UL: 'ul', OL: 'ol', LI: 'li', TR: 'div', BLOCKQUOTE: 'div', PRE: 'div', SECTION: 'div', ARTICLE: 'div' };
+const NOTE_DROP = new Set(['SCRIPT', 'STYLE', 'TEMPLATE', 'NOSCRIPT', 'IFRAME', 'OBJECT', 'SVG', 'MATH', 'TITLE', 'HEAD', 'TEXTAREA', 'SELECT']);
+// Rebuilds HTML from an allowed list of tags; no attribute is ever copied across except a known colour.
+function cleanNote(root, { pasted = false } = {}) {
+  const walk = (el, ink, mark) => [...el.childNodes].map((n) => {
+    if (n.nodeType === 3) {
+      if (!pasted) return esc(n.data);
+      const t = n.data.replace(/[ \t\r\n]+/g, ' ');
+      return t === ' ' && (!n.previousSibling || !n.nextSibling || NOTE_BLOCKS[n.previousSibling.nodeName] || NOTE_BLOCKS[n.nextSibling.nodeName]) ? '' : esc(t);
+    }
+    if (n.nodeType !== 1 || NOTE_DROP.has(n.nodeName.toUpperCase())) return '';
+    const tag = n.nodeName;
+    if (tag === 'BR') return '<br>';
+    const own = pasted ? '' : inkOf(n), color = own && own !== (ink || INKS[0][1]) ? own : '';
+    const bg = pasted ? '' : markOf(n), fill = bg && bg !== (mark || MARKS[0][1]) ? bg : '';
+    let html = walk(n, own || ink, bg || mark);
+    if (NOTE_BLOCKS[tag]) return `<${NOTE_BLOCKS[tag]}>${html}</${NOTE_BLOCKS[tag]}>`;
+    if (!html) return '';
+    const st = n.style || {}, w = st.fontWeight, deco = st.textDecorationLine || st.textDecoration || '';
+    if (w ? w === 'bold' || +w >= 600 : tag === 'B' || tag === 'STRONG') html = `<b>${html}</b>`;
+    if (st.fontStyle ? st.fontStyle === 'italic' : tag === 'I' || tag === 'EM') html = `<i>${html}</i>`;
+    if (tag === 'U' || /underline/.test(tag === 'A' ? '' : deco)) html = `<u>${html}</u>`;
+    if (['S', 'STRIKE', 'DEL'].includes(tag) || /line-through/.test(deco)) html = `<s>${html}</s>`;
+    if (color) html = `<font color="${color}">${html}</font>`;
+    if (fill) html = `<span style="background-color: ${fill}">${html}</span>`;
+    return tag === 'TD' || tag === 'TH' ? html + ' ' : html;
+  }).join('');
+  return walk(root, '', '');
+}
+const parseNote = (html) => new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html').body; // inert: nothing in it loads or runs
+// The words of a note, one line per block.
+function blockText(root) {
+  const lines = []; let cur = null;
+  const end = () => { if (cur !== null) lines.push(cur); cur = null; };
+  const walk = (el) => el.childNodes.forEach((n) => {
+    if (n.nodeType === 3) { if (n.data) cur = (cur ?? '') + n.data; }
+    else if (n.nodeName === 'BR') { lines.push(cur ?? ''); cur = null; }
+    else if (NOTE_BLOCKS[n.nodeName]) { end(); walk(n); end(); }
+    else walk(n);
+  });
+  walk(root); end();
+  return lines.join('\n');
+}
+const plainToHTML = (text) => text.split(/\r?\n/).map((l) => `<div>${esc(l) || '<br>'}</div>`).join('');
+const noteHTML = (body) => body.startsWith(RICH) ? cleanNote(parseNote(body.slice(RICH.length))) : plainToHTML(body);
+const noteBody = (el) => { const html = cleanNote(el); return /<(?!\/|div>|br>)/.test(html) ? RICH + html : blockText(el); };
+const noteTexts = new Map(); // note id -> { body, text }, so lists and search do not parse every note again
+function noteText(n) {
+  if (!n.body.startsWith(RICH)) return n.body;
+  let hit = noteTexts.get(n.id);
+  if (hit?.body !== n.body) noteTexts.set(n.id, hit = { body: n.body, text: blockText(parseNote(n.body.slice(RICH.length))) });
+  return hit.text;
+}
+
+const NOTE_TOOLS = [
+  ['heading', 'Heading', icon.heading], null,
+  ['bold', 'Bold (Ctrl+B)', icon.bold], ['italic', 'Italic (Ctrl+I)', icon.italic], ['underline', 'Underline (Ctrl+U)', icon.underline], ['strikeThrough', 'Strikethrough', icon.strike], null,
+  ['ink', 'Text color', icon.textColor], ['mark', 'Highlight', icon.marker], null,
+  ['insertUnorderedList', 'Bullet list', icon.bullets], ['insertOrderedList', 'Numbered list', icon.numbers], null,
+  ['clear', 'Clear formatting', icon.clearFormat],
+];
+const noteTools = () => `<div class="ntools" role="toolbar" aria-label="Text formatting">${NOTE_TOOLS.map((t) => t ? `<button type="button" class="icon-btn" data-fmt="${t[0]}" title="${t[1]}" aria-label="${t[1]}" ${t[0] === 'ink' || t[0] === 'mark' ? 'aria-haspopup="menu"' : t[0] === 'clear' ? '' : 'aria-pressed="false"'}>${t[2](18)}</button>` : '<i></i>').join('')}</div>`;
+let noteRange = null; // last selection inside the note, kept while a colour menu has the focus
+function syncNoteTools() {
+  const body = $('#note-body'), sel = getSelection();
+  if (!body || !sel.rangeCount || !body.contains(sel.anchorNode) || !body.contains(sel.focusNode)) return;
+  noteRange = sel.getRangeAt(0).cloneRange();
+  const at = sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement;
+  const up = (get) => { for (let n = at; n && n !== body; n = n.parentElement) { const v = get(n); if (v) return v; } return ''; };
+  $$('[data-fmt]').forEach((b) => {
+    const k = b.dataset.fmt;
+    if (k === 'ink' || k === 'mark') { b.dataset.color = up(k === 'ink' ? inkOf : markOf); b.style.setProperty('--ink', b.dataset.color && b.dataset.color !== '#000000' && b.dataset.color !== '#ffffff' ? `var(--${k}-${b.dataset.color.slice(1)})` : ''); return; }
+    if (k === 'clear') return;
+    const on = k === 'heading' ? !!up((n) => n.nodeName === 'H3') : document.queryCommandState(k);
+    b.classList.toggle('on', on); b.setAttribute('aria-pressed', on);
+  });
+}
+document.addEventListener('selectionchange', syncNoteTools);
+function wireNoteEditor(body) {
+  document.execCommand('styleWithCSS', false, false);
+  document.execCommand('defaultParagraphSeparator', false, 'div');
+  noteRange = null;
+  const blank = () => body.classList.toggle('is-blank', !body.textContent && !$('li, h3', body) && body.children.length < 2);
+  blank(); body.addEventListener('input', () => { blank(); syncNoteTools(); });
+  const focus = () => {
+    const r = noteRange; body.focus({ preventScroll: true });
+    const sel = getSelection();
+    if (r && body.contains(r.startContainer)) { sel.removeAllRanges(); sel.addRange(r); } else { sel.selectAllChildren(body); sel.collapseToEnd(); }
+  };
+  const run = (cmd, v) => { focus(); document.execCommand(cmd, false, v); syncNoteTools(); };
+  const pick = (btn, title, colors, cmd, kind) => openMenu(btn, colors.map(([label, v], i) => ({
+    label, active: i ? btn.dataset.color === v : !btn.dataset.color || btn.dataset.color === v,
+    ic: () => `<i class="nswatch ${kind}" style="--c:${i ? `var(--${kind}-${v.slice(1)})` : kind === 'ink' ? 'var(--text)' : 'transparent'}">${kind === 'ink' ? 'A' : ''}</i>`, onClick: () => run(cmd, v),
+  })), { title });
+  $$('[data-fmt]').forEach((b) => {
+    b.addEventListener('mousedown', (e) => e.preventDefault()); // keep the selection in the note
+    b.addEventListener('click', () => {
+      const k = b.dataset.fmt;
+      if (k === 'ink') pick(b, 'Text color', INKS, 'foreColor', 'ink');
+      else if (k === 'mark') pick(b, 'Highlight', MARKS, 'hiliteColor', 'mark');
+      else if (k === 'heading') run('formatBlock', b.classList.contains('on') ? 'div' : 'h3');
+      else if (k === 'clear') {
+        run('removeFormat'); // lists stay; their own buttons turn them off
+        const sel = getSelection(), r = sel.getRangeAt(0);
+        const heads = $$('h3', body).filter((h) => r.intersectsNode(h));
+        if (heads.length) {
+          // turning a heading into normal text replaces its nodes, so remember the selection by letter position
+          const pos = (node, off) => { const x = document.createRange(); x.selectNodeContents(body); x.setEnd(node, off); return x.toString().length; };
+          const spot = (at) => { let n, last = null; for (const w = document.createTreeWalker(body, NodeFilter.SHOW_TEXT); (n = w.nextNode()); at -= n.length) { if (at <= n.length) return [n, at]; last = n; } return last ? [last, last.length] : [body, 0]; };
+          const from = pos(r.startContainer, r.startOffset), to = pos(r.endContainer, r.endOffset);
+          heads.forEach((h) => { sel.collapse(h, 0); document.execCommand('formatBlock', false, 'div'); });
+          sel.setBaseAndExtent(...spot(from), ...spot(to));
+        }
+        syncNoteTools();
+      } else run(k);
+    });
+  });
+  const insert = (data) => {
+    const html = data.getData('text/html'), clean = html ? cleanNote(parseNote(html), { pasted: true }) : '';
+    if (/<(?!\/|div>|br>)/.test(clean)) document.execCommand('insertHTML', false, clean);
+    else { const text = data.getData('text/plain'); if (text) document.execCommand('insertText', false, text.replace(/\r\n?/g, '\n')); }
+  };
+  body.addEventListener('paste', (e) => { e.preventDefault(); insert(e.clipboardData); });
+  let own = false; // moving text around inside the note keeps its formatting
+  body.addEventListener('dragstart', () => { own = true; }); body.addEventListener('dragend', () => { own = false; });
+  body.addEventListener('drop', (e) => {
+    if (own) return;
+    e.preventDefault();
+    const r = document.caretRangeFromPoint?.(e.clientX, e.clientY);
+    if (r && body.contains(r.startContainer)) noteRange = r;
+    focus(); insert(e.dataTransfer);
+  });
+  body.addEventListener('keydown', (e) => {
+    if (e.key !== 'Tab' || e.ctrlKey || e.altKey || e.metaKey) return;
+    if (document.queryCommandState('insertUnorderedList') || document.queryCommandState('insertOrderedList')) { e.preventDefault(); document.execCommand(e.shiftKey ? 'outdent' : 'indent'); }
+  });
+}
+
 let noteSel = null;
 async function renderNotes() {
   try { state.notes = await store.listNotes(); state.personalError = ''; } catch (e) { state.notes = []; state.personalError = e.message; }
@@ -3584,25 +3742,27 @@ async function renderNotes() {
   drawNotes();
 }
 const sortedNotes = () => [...state.notes].sort((a, b) => (b.pinned - a.pinned) || b.updated_at.localeCompare(a.updated_at));
-const noteTitle = (n) => n.title.trim() || n.body.trim().split('\n')[0].slice(0, 60) || 'Untitled note';
+const noteTitle = (n) => n.title.trim() || noteText(n).trim().split('\n')[0].slice(0, 60) || 'Untitled note';
 
 function drawNotes(q = $('#note-search')?.value || '') {
   const ql = q.trim().toLowerCase();
-  const list = sortedNotes().filter((n) => !ql || (n.title + ' ' + n.body).toLowerCase().includes(ql));
+  const list = sortedNotes().filter((n) => !ql || (n.title + ' ' + noteText(n)).toLowerCase().includes(ql));
   const cur = noteSel ? byId(state.notes, noteSel) : null;
   const when = (iso) => { const w = fmtWhen(iso); return w.startsWith('Today') ? w : w.split(', ')[0]; };
   const savedAt = (iso) => `Saved ${when(iso).startsWith('Today') ? 'at ' + when(iso).slice(7) : 'on ' + when(iso)}`.replace('on Yesterday', 'yesterday');
-  const snippet = (n) => { const b = n.body.trim(), t = noteTitle(n); return (n.title.trim() ? b : b.slice(t.length)).trim().replace(/\s+/g, ' ').slice(0, 70); };
+  const snippet = (n) => { const b = noteText(n).trim(), t = noteTitle(n); return (n.title.trim() ? b : b.slice(t.length)).trim().replace(/\s+/g, ' ').slice(0, 70); };
+  const itemText = (n) => `<b>${esc(noteTitle(n))}</b>${snippet(n) ? `<span>${esc(snippet(n))}</span>` : ''}<small>${esc(when(n.updated_at))}</small>`;
   $('#view').innerHTML = pageHTML({ ic: icon.note, tone: 'yellow', title: 'Notes', sub: 'Private notes that save as you type. Only you can see them.',
     primary: `<button type="button" class="btn primary" id="note-new" aria-label="New note" ${state.personalError ? 'disabled' : ''}>${icon.plus(16)}<span>New note</span></button>` }, `${personalBlocked()}
     <div class="notes2 ${cur ? 'editing' : ''}">
       <aside class="card nlist"><div class="nsearch">${icon.search(16)}<input type="search" id="note-search" placeholder="Search notes" value="${esc(q)}" aria-label="Search notes"></div>
-        ${list.map((n) => `<button type="button" class="nitem tone-${avTone(n.id)} ${n.id === noteSel ? 'on' : ''}" data-note="${esc(n.id)}"><i></i><span><b>${esc(noteTitle(n))}</b>${snippet(n) ? `<span>${esc(snippet(n))}</span>` : ''}<small>${esc(when(n.updated_at))}</small></span>${n.pinned ? icon.pin(15) : ''}</button>`).join('') || `<p class="card-sub">${ql ? 'No notes match.' : 'No notes yet. Press New note to start.'}</p>`}</aside>
+        ${list.map((n) => `<button type="button" class="nitem tone-${avTone(n.id)} ${n.id === noteSel ? 'on' : ''}" data-note="${esc(n.id)}"><i></i><span>${itemText(n)}</span>${n.pinned ? icon.pin(15) : ''}</button>`).join('') || `<p class="card-sub">${ql ? 'No notes match.' : 'No notes yet. Press New note to start.'}</p>`}</aside>
       <div class="card neditor">${cur ? `<div class="nbar"><button type="button" class="btn ghost only-phone" id="note-back">${icon.chevL(16)}Notes</button><span id="note-status">${icon.checkmark(15)}<em>${esc(savedAt(cur.updated_at))}</em></span><span class="grow"></span>
             <button type="button" class="icon-btn ${cur.pinned ? 'is-on' : ''}" id="note-pin" aria-pressed="${cur.pinned}" aria-label="${cur.pinned ? 'Unpin' : 'Pin to top'}" title="${cur.pinned ? 'Unpin' : 'Pin to top'}">${icon.pin(17)}</button>
             <button type="button" class="icon-btn" id="note-del" aria-label="Delete note" title="Delete note">${icon.trash(17)}</button></div>
           <input class="ntitle" id="note-title" maxlength="200" placeholder="Title" value="${esc(cur.title)}" aria-label="Note title">
-          <textarea class="nbody" id="note-body" placeholder="Start writing" aria-label="Note">${esc(cur.body)}</textarea>`
+          ${noteTools()}
+          <div class="nbody" id="note-body" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Note" data-placeholder="Start writing">${noteHTML(cur.body)}</div>`
         : `<div class="empty"><h3>No note selected</h3><p>Pick a note from the list or start a new one.</p></div>`}</div></div>`);
   const search = $('#note-search');
   search.addEventListener('input', () => { const pos = search.selectionStart; drawNotes(search.value); const s2 = $('#note-search'); s2.focus(); s2.setSelectionRange(pos, pos); });
@@ -3613,12 +3773,17 @@ function drawNotes(q = $('#note-search')?.value || '') {
   if (!cur) return;
   const say = (s) => { const el = $('#note-status'); if (el) { $('em', el).textContent = s; el.classList.toggle('is-saved', s.startsWith('Saved')); } };
   const save = async () => {
-    const patch = { title: $('#note-title').value, body: $('#note-body').value };
+    const patch = { title: $('#note-title').value, body: noteBody($('#note-body')) };
     if (patch.title === cur.title && patch.body === cur.body) { say('Saved'); return; }
+    if (patch.body.length > NOTE_MAX) { say('Not saved: this note is too long. Move some of it to a new note.'); return; }
     say('Saving');
-    try { Object.assign(cur, await store.updateNote(cur.id, patch)); say(savedAt(cur.updated_at)); }
+    try {
+      Object.assign(cur, await store.updateNote(cur.id, patch)); say(savedAt(cur.updated_at));
+      const item = $(`[data-note="${cur.id}"] > span`); if (item) item.innerHTML = itemText(cur);
+    }
     catch (ex) { say('Not saved'); fail(ex); }
   };
+  wireNoteEditor($('#note-body'));
   let timer = null;
   const queue = () => { say('Editing'); clearTimeout(timer); timer = setTimeout(save, 600); };
   flushNote = async () => { if (timer) { clearTimeout(timer); timer = null; await save(); } };
