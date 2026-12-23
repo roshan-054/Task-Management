@@ -223,8 +223,8 @@ export class SupabaseAdapter {
     return data;
   }
   async listTodos() { return this.personal(this.sb.from('todos').select('*').order('position')); }
-  async addTodo(title, position, task_id = null, list_id = null) {
-    const row = { title, position }; if (task_id) row.task_id = task_id; if (list_id) row.list_id = list_id;
+  async addTodo(title, position, task_id = null, list_id = null, id = null) {
+    const row = { title, position }; if (id) row.id = id; if (task_id) row.task_id = task_id; if (list_id) row.list_id = list_id;
     return this.personal(this.sb.from('todos').insert(row).select().single());
   }
   async updateTodo(id, patch) { return this.personal(this.sb.from('todos').update(patch).eq('id', id).select().single()); }

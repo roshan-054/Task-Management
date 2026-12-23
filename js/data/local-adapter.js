@@ -643,7 +643,7 @@ export class LocalAdapter {
     if (!body) throw new Error('Write a remark first.');
     const kind = input.kind === 'blocker' ? 'blocker' : 'note';
     const tagged = [...new Set(input.tagged || [])].filter((id) => id !== me.id && db.profiles.some((p) => p.id === id && p.active));
-    const r = { id: uid(), task_id: t.id, author_id: me.id, body, kind, reason: kind === 'blocker' ? (input.reason || 'other') : null,
+    const r = { id: input.id || uid(), task_id: t.id, author_id: me.id, body, kind, reason: kind === 'blocker' ? (input.reason || 'other') : null,
       tagged, created_at: now(), resolved_at: null, resolved_by: null };
     db.task_remarks.push(r);
     const why = { issue: 'an issue', delay: 'a delay', dependency: 'a dependency' }[r.reason] || 'a blocker';
@@ -718,10 +718,10 @@ export class LocalAdapter {
     db.todo_lists = db.todo_lists.filter((x) => !(x.id === id && x.user_id === me.id));
     db.todos = db.todos.filter((x) => !(x.list_id === id && x.user_id === me.id)); this.save(db);
   }
-  async addTodo(title, position, task_id = null, list_id = null) {
+  async addTodo(title, position, task_id = null, list_id = null, id = uid()) {
     const db = this.db; const me = this.me(db);
     title = (title || '').trim(); if (!title) throw new Error('Write something first.');
-    const t = { id: uid(), user_id: me.id, title: title.slice(0, 300), done: false, pending: false, pending_note: '', pending_at: null, task_id, list_id, position: position ?? Date.now() / 1000, created_at: now(), done_at: null };
+    const t = { id, user_id: me.id, title: title.slice(0, 300), done: false, pending: false, pending_note: '', pending_at: null, task_id, list_id, position: position ?? Date.now() / 1000, created_at: now(), done_at: null };
     db.todos.push(t); this.save(db); return clone(t);
   }
   async updateTodo(id, patch) {
