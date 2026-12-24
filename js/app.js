@@ -267,7 +267,7 @@ function applyBranding() {
       };
       manifestUrl = URL.createObjectURL(new Blob([JSON.stringify(json)], { type: 'application/manifest+json' }));
       man.href = manifestUrl;
-    } else man.href = 'manifest.webmanifest?v=63';
+    } else man.href = 'manifest.webmanifest?v=65';
   }
 }
 // Read an image file, fit it into a transparent square and return a small data URL.
@@ -1050,7 +1050,7 @@ function route() {
   const h = location.hash || '#/tasks';
   $$('[data-nav]').forEach((b) => { const on = navOn(b.dataset.nav, h); b.classList.toggle('active', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   $('#tab-more')?.classList.toggle('active', !MOBILE_MAIN.includes(h));
-  if (h !== route.last) { filterOpen = false; $('.main')?.classList.remove('searching'); window.scrollTo(0, 0); route.last = h; }
+  if (h !== route.last) { filterOpen = false; repeatTab = ''; $('.main')?.classList.remove('searching'); window.scrollTo(0, 0); route.last = h; }
   $$('[data-search]').forEach((i) => { i.value = state.filter.q; });
   closeMenu();
   if (/^#\/(tasks|assigned|all|waiting)$/.test(h)) {
@@ -1094,13 +1094,15 @@ function pageTasks() {
 
 // Each task page remembers its own layout on this device.
 const VIEW_DEFAULT = { '#/tasks': 'board', '#/assigned': 'people', '#/all': 'list', '#/waiting': 'cards' };
+let repeatTab = '';    // the task page showing its Repeating tab; leaving the page goes back to its usual layout
 function getViewMode(h = taskPage()) {
+  if (repeatTab === h) return 'repeat';
   const def = isPhone() && h !== '#/assigned' && h !== '#/waiting' ? 'board' : VIEW_DEFAULT[h];
   let v = null; try { v = localStorage.getItem('taskflow-view:' + h); } catch {}
   if (!['board', 'cards', 'people', 'list'].includes(v)) v = def;
   return v === 'list' && !listViewOn() ? 'cards' : v;
 }
-function setViewMode(v, h = taskPage()) { try { localStorage.setItem('taskflow-view:' + h, v); } catch {} }
+function setViewMode(v, h = taskPage()) { repeatTab = v === 'repeat' ? h : ''; if (!repeatTab) try { localStorage.setItem('taskflow-view:' + h, v); } catch {} }
 const canChangeStatus = (t) => !t.subs && (t.assigned_to === state.me.id || canEditTask(t));
 
 const DONE_FIRST = 3;  // finished tasks shown on the board before "Show all"
@@ -1124,7 +1126,7 @@ function renderTaskView() {
   const f = state.filter;
   const phone = isPhone();
   const mode = getViewMode(h);
-  const base = viewTasks();
+  const base = mode === 'repeat' ? pageTasks().filter(isRepeating) : viewTasks();
   const upcomingN = pageTasks().filter(isUpcomingRepeat).length;
   const q = f.q.trim().toLowerCase();
   const searched = q ? base.filter((t) => [t.title, t.description, person(t.assigned_to).full_name, person(t.created_by).full_name, platformOf(t.platform_id)?.name, projectOf(t.project_id)?.name, isMeeting(t) ? 'meeting ' + attendeesOf(t).map((p) => p.full_name).join(' ') : '']
@@ -1152,10 +1154,10 @@ function renderTaskView() {
     return (a.due_date || '9999').localeCompare(b.due_date || '9999') || prioRank[a.priority] - prioRank[b.priority];
   };
   pool = [...pool].sort(sorter);
-  const list = pool.filter((t) => f.status === 'all' || (f.status === 'active' ? t.status !== 'completed' : t.status === f.status));
+  const list = mode === 'repeat' ? pool : pool.filter((t) => f.status === 'all' || (f.status === 'active' ? t.status !== 'completed' : t.status === f.status));
   const segLabel = { active: 'Active', all: 'All statuses', ...Object.fromEntries(STATUSES.map((x) => [x.id, x.label])) };
   state.exportList = { tasks: mode === 'board' ? pool : list, title: pg.title, filters: [
-    mode === 'board' ? 'All statuses' : segLabel[f.status],
+    mode === 'repeat' ? 'Repeating' : mode === 'board' ? 'All statuses' : segLabel[f.status],
     f.priority !== 'all' ? prioOf(f.priority).label + ' priority' : '',
     f.platform === 'none' ? 'No platform' : f.platform !== 'all' ? 'Platform: ' + (platformOf(f.platform)?.name || '') : '',
     q ? `Search: "${f.q.trim()}"` : '',
@@ -1192,15 +1194,16 @@ function renderTaskView() {
   } else board = `<div class="board">${STATUSES.map(column).join('')}</div>`;
 
   const cardOf = (t) => h === '#/waiting' ? waitingCard(t) : taskCard(t, cardOpts);
-  const body = mode === 'board' ? (pool.length ? board : emptyState(h))
+  const body = mode === 'repeat' ? (list.length || filtersActive() || q ? list.length ? repeatTable(list) : emptyState(h) : noRepeats())
+    : mode === 'board' ? (pool.length ? board : emptyState(h))
     : !list.length ? emptyState(h)
     : mode === 'people' ? peopleView(list, pool, whoKey, cardOpts)
     : mode === 'list' ? taskTable(list, whoKey, f.sort)
     : `<div class="card-grid ${h === '#/waiting' ? 'is-wide' : ''}">${list.map(cardOf).join('')}</div>`;
 
-  const today = localToday(), open = base.filter((t) => t.status !== 'completed');
+  const today = localToday(), open = viewTasks().filter((t) => t.status !== 'completed');
   const nToday = open.filter((t) => t.due_date === today && dueInfo(t).state !== 'overdue').length, nOver = open.filter((t) => dueInfo(t)?.state === 'overdue').length;
-  const modes = [{ id: 'board', label: 'Board', ic: icon.board }, { id: 'cards', label: 'Cards', ic: icon.grid }, { id: 'people', label: 'People', ic: icon.people }, ...(listViewOn() ? [{ id: 'list', label: 'List', ic: icon.rows }] : [])].map((m) => ({ ...m, on: m.id === mode }));
+  const modes = [{ id: 'board', label: 'Board', ic: icon.board }, { id: 'cards', label: 'Cards', ic: icon.grid }, { id: 'people', label: 'People', ic: icon.people }, ...(listViewOn() ? [{ id: 'list', label: 'List', ic: icon.rows }] : []), ...(h !== '#/waiting' ? [{ id: 'repeat', label: 'Repeating', ic: icon.repeat }] : [])].map((m) => ({ ...m, on: m.id === mode }));
   const nFilters = (f.priority !== 'all') + (f.platform !== 'all');
   const opt = (key, v, label) => `<button type="button" class="opt ${f[key] === v ? 'on' : ''}" aria-pressed="${f[key] === v}" data-fset="${key}" data-v="${esc(v)}">${esc(label)}</button>`;
   const panel = filterOpen ? `<div class="fpanel" role="dialog" aria-label="Filter">
@@ -1208,7 +1211,7 @@ function renderTaskView() {
         <b>Sort by</b><div class="opts">${SORTS.map(([v, l]) => opt('sort', v, l)).join('')}</div>` : ''}
       <b>Priority</b><div class="opts">${opt('priority', 'all', 'All')}${PRIORITIES.map((p) => opt('priority', p.id, p.label)).join('')}</div>
       ${platChoices.length ? `<b>Platform</b><div class="opts">${opt('platform', 'all', 'All')}${platChoices.map((pl) => opt('platform', pl.id, `${pl.name}${multiDept ? `, ${deptName(pl.department_id)}` : ''}${pl.archived ? ' (removed)' : ''}`)).join('')}${opt('platform', 'none', 'No platform')}</div>` : ''}
-      ${upcomingN ? `<label class="fp-row"><input type="checkbox" id="f-uprep" ${state.showUpcomingRepeats ? 'checked' : ''}><span>Show ${upcomingN} upcoming repeat${upcomingN === 1 ? '' : 's'}<small>Repeating tasks show up here on the day they are due. The Calendar and the Repeating page always have them.</small></span></label>` : ''}
+      ${upcomingN && mode !== 'repeat' ? `<label class="fp-row"><input type="checkbox" id="f-uprep" ${state.showUpcomingRepeats ? 'checked' : ''}><span>Show ${upcomingN} upcoming repeat${upcomingN === 1 ? '' : 's'}<small>Repeating tasks show up here on the day they are due. The Calendar and the Repeating page always have them.</small></span></label>` : ''}
       <div class="fp-foot">${filtersActive() ? `<button type="button" class="btn" id="f-clear">Clear filters</button>` : ''}${phone && canBulkImport() ? `<button type="button" class="btn" data-import>${icon.upload(16)}Import</button>` : ''}${phone ? `<button type="button" class="btn" data-export>${icon.download(16)}Export</button>` : ''}<span class="grow"></span><button type="button" class="btn primary" data-fclose>Done</button></div></div>` : '';
   const tools = `<div class="fwrap"><button type="button" class="btn ${nFilters ? 'is-set' : ''}" data-ftoggle aria-expanded="${filterOpen}">${icon.sliders(16)}<span>Filter</span>${nFilters ? `<b class="n">${nFilters}</b>` : ''}</button>${panel}</div>
     <button type="button" class="btn" id="f-sort" aria-haspopup="menu" aria-label="Sort by">${esc(SORTS.find(([v]) => v === f.sort)?.[1] || 'Due date')}${icon.chev(14)}</button>
@@ -1219,7 +1222,7 @@ function renderTaskView() {
     chips: h === '#/tasks' ? chipStat('yellow', icon.cal, 'Due today', nTasks(nToday)) + chipStat('red', icon.clock, 'Overdue', nTasks(nOver)) : '',
     right: `<button type="button" class="icon-btn only-phone" data-m-search aria-label="Search tasks">${icon.search(19)}</button><button type="button" class="icon-btn only-phone ${nFilters ? 'is-set' : ''}" data-ftoggle aria-label="Filter, sort and layout">${icon.sliders(19)}</button>`,
     primary: newTaskBtn() },
-    `${mode !== 'board' && h !== '#/waiting' ? `<div class="toolbar"><div class="segmented" role="tablist">${segs.map(([id, label]) => `<button type="button" class="${f.status === id ? 'active' : ''}" data-status="${id}">${label}<span class="n">${counts[id]}</span></button>`).join('')}</div></div>` : ''}
+    `${mode !== 'board' && mode !== 'repeat' && h !== '#/waiting' ? `<div class="toolbar"><div class="segmented" role="tablist">${segs.map(([id, label]) => `<button type="button" class="${f.status === id ? 'active' : ''}" data-status="${id}">${label}<span class="n">${counts[id]}</span></button>`).join('')}</div></div>` : ''}
      ${filtersActive() && !filterOpen && pool.length ? `<div class="f-note"><span>Showing ${mode === 'board' ? pool.length : list.length} of ${base.length} tasks.</span><button type="button" class="link-btn" id="f-clear2">Clear filters</button></div>` : ''}
      ${body}
      ${h === '#/waiting' && list.length ? `<div class="info-strip">${icon.info(18)}<span>Resolving a blocker tells the person straight away and takes the task off this page. The task stays with them.</span></div>` : ''}`,
@@ -1290,6 +1293,7 @@ function bindTaskView(f) {
     try { await saved; } catch (ex) { fail(ex); redraw(); updateCounts(); }
   }));
   bindTaskCards($('#view'));
+  bindRepeatTable();
   $$('.lv-row[data-id]').forEach((el) => {
     el.addEventListener('click', (e) => { if (!e.target.closest('select, a, button')) openTask(byId(state.tasks, el.dataset.id)); });
     el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target === el) openTask(byId(state.tasks, el.dataset.id)); });
@@ -4277,14 +4281,20 @@ function nextRepeat(iso, repeat, days) {
   if (repeat === 'monthly') { const d = dayOf(iso), last = new Date(d.getFullYear(), d.getMonth() + 2, 0).getDate(); return isoOf(new Date(d.getFullYear(), d.getMonth() + 1, Math.min(d.getDate(), last))); }
   return isoOf(addDays(dayOf(iso), 1));
 }
-const repeatingTasks = () => state.tasks.filter((t) => t.repeat && REPEATS[t.repeat] && t.status !== 'completed' && (t.created_by === state.me.id || t.assigned_to === state.me.id || isAttendee(t)))
+const isRepeating = (t) => !!REPEATS[t.repeat] && t.status !== 'completed';
+const repeatingTasks = () => state.tasks.filter((t) => isRepeating(t) && (t.created_by === state.me.id || t.assigned_to === state.me.id || isAttendee(t)))
   .sort((a, b) => (a.due_date || '9999').localeCompare(b.due_date || '9999') || (a.due_time || '99').localeCompare(b.due_time || '99') || a.title.localeCompare(b.title));
 
 function renderRepeating() {
-  const list = repeatingTasks(), today = localToday();
-  const when = (t) => !t.due_date ? 'No date' : t.due_date === today ? 'Today' : fmtDay(t.due_date);
-  $('#view').innerHTML = pageHTML({ ic: icon.repeat, tone: 'blue', title: 'Repeating', sub: 'Tasks and meetings that repeat. Each one joins your task list on its day.', primary: newTaskBtn() }, list.length
-    ? `<div class="tb-wrap"><table class="tb is-click rp-list"><thead><tr><th>Task</th><th>Repeats</th><th>Next on</th><th>Time</th><th>For</th><th></th></tr></thead><tbody>
+  const list = repeatingTasks();
+  $('#view').innerHTML = pageHTML({ ic: icon.repeat, tone: 'blue', title: 'Repeating', sub: 'Tasks and meetings that repeat. Each one joins your task list on its day.', primary: newTaskBtn() }, list.length ? repeatTable(list) : noRepeats(), 'rp-page');
+  bindRepeatTable();
+}
+const noRepeats = () => `<div class="empty"><div class="art">${icon.repeat(30)}</div><h3>Nothing repeats yet</h3><p>Pick a repeat when you create a task, and it will be listed here.</p></div>`;
+// The Repeating page and the Repeating tab of the task pages show the same table.
+function repeatTable(list) {
+  const today = localToday(), when = (t) => !t.due_date ? 'No date' : t.due_date === today ? 'Today' : fmtDay(t.due_date);
+  return `<div class="tb-wrap"><table class="tb is-click rp-list"><thead><tr><th>Task</th><th>Repeats</th><th>Next on</th><th>Time</th><th>For</th><th></th></tr></thead><tbody>
       ${list.map((t) => { const late = dueInfo(t)?.state === 'overdue', ppl = isMeeting(t) ? attendeesOf(t) : [person(t.assigned_to)];
         return `<tr data-id="${esc(t.id)}">
         <td><button type="button" class="rp-name" data-open="${esc(t.id)}">${esc(t.title)}</button>${isMeeting(t) ? `<span class="pill tone-purple">${icon.people(12)}Meeting</span>` : ''}</td>
@@ -4292,8 +4302,9 @@ function renderRepeating() {
         <td>${esc(when(t))}${late ? '<small class="bad">Overdue</small>' : ''}</td>
         <td>${t.due_time ? esc(fmtTime(t.due_time)) : 'Any time'}</td>
         <td><span class="lv-person">${isMeeting(t) ? avatarStack(ppl, 3) : avatar(ppl[0], 'sm')}<span>${isMeeting(t) ? esc(namesLine(ppl) || 'No one tagged') : ppl[0].id === state.me.id ? 'You' : esc(ppl[0].full_name)}</span></span></td>
-        <td class="act">${canEditRepeat(t) ? `<button type="button" class="btn" data-repeat-edit="${esc(t.id)}" aria-label="Change days for ${esc(t.title)}">${icon.pencil(15)}Change days</button>` : ''}</td></tr>`; }).join('')}</tbody></table></div>`
-    : `<div class="empty"><div class="art">${icon.repeat(30)}</div><h3>Nothing repeats yet</h3><p>Pick a repeat when you create a task, and it will be listed here.</p></div>`, 'rp-page');
+        <td class="act">${canEditRepeat(t) ? `<button type="button" class="btn" data-repeat-edit="${esc(t.id)}" aria-label="Change days for ${esc(t.title)}">${icon.pencil(15)}Change days</button>` : ''}</td></tr>`; }).join('')}</tbody></table></div>`;
+}
+function bindRepeatTable() {
   $$('.rp-list tbody tr').forEach((row) => row.addEventListener('click', (e) => {
     const t = byId(state.tasks, row.dataset.id); if (!t) return;
     if (e.target.closest('[data-repeat-edit]')) openRepeatEditor(t); else openTask(t);
