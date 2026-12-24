@@ -445,9 +445,9 @@ body.is-dragging .col-empty { border-color: var(--accent); color: var(--accent);
 :root {
   --font: 'DM Sans', 'Segoe UI', system-ui, sans-serif;
   --head: 'Bricolage Grotesque', 'Trebuchet MS', sans-serif;
-  /* Page: lilac frame, warm white panel, white cards, near-black ink. */
-  --bg: #e4d9e4; --panel: #fdfbfa; --surface: #ffffff; --surface-2: #f3f0f2; --surface-3: #ebe7ec;
-  --side: #e4d9e4; --side-on: #ffffff; --side-text: #3b3644; --side-box: rgba(255, 255, 255, .55); --side-hover: rgba(255, 255, 255, .35);
+  /* Page: charcoal frame, warm white panel, white cards, near-black ink. */
+  --bg: #1c1c22; --panel: #fdfbfa; --surface: #ffffff; --surface-2: #f3f0f2; --surface-3: #ebe7ec;
+  --side: #1c1c22; --side-on: #ffffff; --side-text: #c6c5cd; --side-box: rgba(255, 255, 255, .1); --side-hover: rgba(255, 255, 255, .08);
   --text: #1d1b26; --text-2: #57525f; --text-3: #6b6674;
   --border: #ebe6ea; --border-strong: #d3ccd4; --input-border: #ebe6ea;
   --primary: #1d1b26; --primary-text: #ffffff;
@@ -472,8 +472,8 @@ body.is-dragging .col-empty { border-color: var(--accent); color: var(--accent);
   color-scheme: light;
 }
 :root[data-theme="dark"] {
-  --bg: #28232f; --panel: #17151d; --surface: #24212c; --surface-2: #2a2733; --surface-3: #35313f;
-  --side: #28232f; --side-on: #3b3650; --side-text: #d6d0e0; --side-box: rgba(255, 255, 255, .07); --side-hover: rgba(255, 255, 255, .08);
+  --bg: #27272d; --panel: #17151d; --surface: #24212c; --surface-2: #2a2733; --surface-3: #35313f;
+  --side: #27272d; --side-on: #3d3d46; --side-text: #d3d2d9; --side-box: rgba(255, 255, 255, .07); --side-hover: rgba(255, 255, 255, .08);
   --text: #f3f0f7; --text-2: #b9b3c4; --text-3: #a29bae;
   --border: #322e3c; --border-strong: #4a4557; --input-border: #3d3848;
   --primary: #f3f0f7; --primary-text: #1d1b26;

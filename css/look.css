@@ -1,5 +1,5 @@
 /* =====================================================================
-   TaskFlow look (v55): lilac frame, one rounded white panel, pastel
+   TaskFlow look (v55): charcoal frame, one rounded white panel, pastel
    status columns, white cards, near-black buttons. Flat colour only.
    Colours come from the tokens in styles.css, so dark mode follows.
    ===================================================================== */
@@ -80,6 +80,11 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 .toast { border-radius: 14px; background: #1d1b26; color: #fff; box-shadow: var(--shadow-lg); }
 
 /* ---------- frame: side menu and panel ---------- */
+/* The frame is dark in light mode too, so what sits on it gets light ink... */
+:root:not([data-theme="dark"]) :is(.sidebar, .m-search) { --text: #f5f4f7; --text-2: #c6c5cd; --primary: #ffffff; --primary-text: #1d1b26; }
+/* ...and the white or pastel pieces on top of it keep the dark ink. */
+:root:not([data-theme="dark"]) :is(.nav-item.active, .week-card) { --text: #1d1b26; --text-2: #57525f; }
+.nav-item.active:focus-visible { outline-color: var(--side-text); }
 .shell { background: var(--side); display: block; }
 .sidebar { top: 0; width: var(--sidebar); padding: 18px 12px 14px; gap: 0; background: var(--side); color: var(--side-text); border: 0; overflow-y: auto; scrollbar-width: thin; }
 .sidebar .brand { display: flex; align-items: center; gap: 10px; padding: 0 8px 14px; font-family: var(--head); font-size: 18px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
@@ -478,6 +483,10 @@ input:focus-visible, textarea:focus-visible { outline: none; }
 .rp-for { margin: 0; font-size: 16px; font-weight: 600; } .rp-next { margin: 0; font-size: 13.5px; line-height: 1.6; color: var(--text-2); } .rp-next b { display: block; color: var(--text); }
 
 @media (max-width: 860px) {
+  /* on phones the page header sits on the dark frame */
+  .ph { color: var(--text); }
+  :root:not([data-theme="dark"]) .ph { --text: #f5f4f7; --text-2: #c6c5cd; --text-3: #a5a4ae; --primary: #ffffff; --primary-text: #1d1b26; --surface: #2c2c34; --surface-2: #2c2c34; --border: #3d3d46; --input-border: #3d3d46; --accent: #a9cbfa; }
+  :root:not([data-theme="dark"]) .ph :is(.fpanel, .ph-stats button, .segmented button.active) { --text: #1d1b26; --text-2: #57525f; --text-3: #6b6674; --primary: #1d1b26; --primary-text: #ffffff; --surface: #ffffff; --surface-2: #f3f0f2; --border: #ebe6ea; --input-border: #ebe6ea; --accent: #2f62b5; color: var(--text); }
   .only-phone { display: grid !important; } .nbar .only-phone { display: inline-flex !important; flex: none; white-space: nowrap; }
   .main { margin: 0; padding: 0; min-height: 100dvh; }
   #view { margin: 0; border-radius: 0; background: transparent; }
