@@ -1105,8 +1105,8 @@ function getViewMode(h = taskPage()) {
 function setViewMode(v, h = taskPage()) { repeatTab = v === 'repeat' ? h : ''; if (!repeatTab) try { localStorage.setItem('taskflow-view:' + h, v); } catch {} }
 const canChangeStatus = (t) => !t.subs && (t.assigned_to === state.me.id || canEditTask(t));
 
-const DONE_FIRST = 3;  // finished tasks shown on the board before "Show all"
-const DONE_STEP = 50;
+const DONE_STEP = 50;  // finished tasks added at a time to the Completed column
+let doneList = { page: '', n: DONE_STEP, top: 0 };   // how far the Completed list is loaded and scrolled, kept when the page redraws
 let filterOpen = false;
 let phoneCol = '';     // the status shown on a phone
 let openPersonId = ''; // the person spread out in the People layout
@@ -1168,24 +1168,26 @@ function renderTaskView() {
     const col = pool.filter((t) => t.status === id);
     return id === 'completed' ? col.sort((a, b) => (b.completed_at || '').localeCompare(a.completed_at || '')) : col;
   };
-  // Completed grows without end: the latest few first, then as many as asked for.
+  // Completed grows without end, so its list scrolls inside the column, above the weekly graph, and loads
+  // more on the way down. "Show all" opens the column to its full length instead.
+  if (doneList.page !== h) doneList = { page: h, n: DONE_STEP, top: 0 };
   const doneBody = (all) => {
-    const limit = state.doneLimit || DONE_FIRST, rest = all.length - limit;
+    const limit = state.doneLimit || doneList.n, rest = all.length - limit;
     const w = weeksDone(all), max = Math.max(1, ...w.map((x) => x.n));
-    return `${all.slice(0, limit).map(doneCard).join('')}
-      ${rest > 0 && limit === DONE_FIRST ? '<div class="more-edge" aria-hidden="true"></div>' : rest > 0 ? `<button type="button" class="btn" data-done-more>Show ${Math.min(rest, DONE_STEP)} more</button>` : ''}
+    return `<div class="done-list" data-done-list>${all.slice(0, limit).map(doneCard).join('')}</div>
+      ${state.doneLimit && rest > 0 ? `<button type="button" class="btn" data-done-more>Show ${Math.min(rest, DONE_STEP)} more</button>` : ''}
       <div class="fin-card"><span>Finished last week</span><b>${nTasks(w[6].n)}</b>
         <div class="fin-bars">${w.map((x, i) => `<i class="${i === 6 ? 'on' : ''}" style="height:${Math.max(4, Math.round(46 * x.n / max))}px" title="Week of ${esc(fmtDate(x.from))}: ${nTasks(x.n)}"></i>`).join('')}</div>
         <div class="fin-x"><span>${esc(fmtDate(w[0].from))}</span><span>This week</span></div></div>`;
   };
-  const showAll = (n) => n > DONE_FIRST ? `<button type="button" class="col-btn" data-done-all>${state.doneLimit ? 'Show less' : 'Show all'}</button>` : '';
+  const showAll = (n) => n ? `<button type="button" class="col-btn" data-done-all>${state.doneLimit ? 'Show less' : 'Show all'}</button>` : '';
   const column = (s) => {
     const col = inCol(s.id), done = s.id === 'completed';
-    return `<section class="column tone-${s.tone}" data-col="${s.id}">
+    return `<section class="column tone-${s.tone} ${done && col.length ? `is-done ${state.doneLimit ? 'is-all' : ''}` : ''}" data-col="${s.id}"><div class="col-in">
       <div class="col-head"><span class="col-ic">${statusIcon[s.id](15)}</span><h2>${s.label}</h2><b>${col.length}</b><span class="grow"></span>
         ${done ? showAll(col.length) : `<button type="button" class="icon-btn" data-add-in="${s.id}" aria-label="Add a task to ${s.label}" title="Add a task">${icon.plus(16)}</button>`}</div>
       <div class="col-body">${done ? (col.length ? doneBody(col) : `<div class="col-empty">Nothing finished yet</div>`) : col.map((t) => taskCard(t, cardOpts)).join('') || `<div class="col-empty">No tasks here</div>`}</div>
-    </section>`;
+    </div></section>`;
   };
   let board;
   if (phone) {
@@ -1228,6 +1230,7 @@ function renderTaskView() {
      ${h === '#/waiting' && list.length ? `<div class="info-strip">${icon.info(18)}<span>Resolving a blocker tells the person straight away and takes the task off this page. The task stays with them.</span></div>` : ''}`,
     `is-tasks mode-${mode}`);
   bindTaskView(f);
+  bindDoneList(() => inCol('completed'));
 }
 
 // Waiting on Me: the whole message, with Reply and Resolve on the card.
@@ -1261,6 +1264,28 @@ function peopleView(list, pool, byWho, cardOpts) {
     return `<section class="pcard is-open"><div class="pg-top">${head}<span class="grow"></span><button type="button" class="btn" data-popen="">Show less<span class="flip">${icon.chev(14)}</span></button></div>
       <div class="when-grid" style="--n:${when.length}">${when.map(([l, tone, x]) => `<div class="when"><h3><i class="tone-${tone}"></i>${l} <span>${x.length}</span></h3>${x.map((t) => taskCard(t, cardOpts)).join('') || '<p class="small muted">Nothing here</p>'}</div>`).join('')}</div></section>`;
   }).join('')}</div>`;
+}
+
+// The scrolling Completed list: goes back to where it was after a redraw, and adds the next tasks near its end.
+function bindDoneList(tasks) {
+  const el = $('[data-done-list]');
+  if (!el || state.doneLimit) return;
+  const all = tasks();
+  el.scrollTop = doneList.top;
+  const edge = () => el.classList.toggle('has-more', el.scrollHeight - el.scrollTop - el.clientHeight > 4);
+  edge();
+  $('[data-done-all]').hidden = el.scrollHeight - el.clientHeight <= 4;   // everything already fits
+  el.addEventListener('scroll', () => {
+    doneList.top = el.scrollTop;
+    if (doneList.n < all.length && el.scrollHeight - el.scrollTop - el.clientHeight < 600) {
+      const more = document.createElement('div');
+      more.innerHTML = all.slice(doneList.n, doneList.n + DONE_STEP).map(doneCard).join('');
+      bindTaskCards(more);
+      el.append(...more.children);
+      doneList.n += DONE_STEP;
+    }
+    edge();
+  }, { passive: true });
 }
 
 document.addEventListener('mousedown', (e) => {
