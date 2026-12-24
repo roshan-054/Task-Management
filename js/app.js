@@ -1106,7 +1106,7 @@ function setViewMode(v, h = taskPage()) { repeatTab = v === 'repeat' ? h : ''; i
 const canChangeStatus = (t) => !t.subs && (t.assigned_to === state.me.id || canEditTask(t));
 
 const DONE_STEP = 50;  // finished tasks added at a time to the Completed column
-let doneList = { page: '', n: DONE_STEP, top: 0 };   // how far the Completed list is loaded and scrolled, kept when the page redraws
+let doneList = { page: '' };   // how far the Completed list is loaded and scrolled, kept when the page redraws
 let filterOpen = false;
 let phoneCol = '';     // the status shown on a phone
 let openPersonId = ''; // the person spread out in the People layout
@@ -1170,13 +1170,18 @@ function renderTaskView() {
   };
   // Completed grows without end, so its list scrolls inside the column, above the weekly graph, and loads
   // more on the way down. "Show all" opens the column to its full length instead.
-  if (doneList.page !== h) doneList = { page: h, n: DONE_STEP, top: 0 };
+  if (doneList.page !== h) doneList = { page: h, n: DONE_STEP, top: 0, ids: null };
   const doneBody = (all) => {
     const limit = state.doneLimit || doneList.n, rest = all.length - limit;
     const w = weeksDone(all), max = Math.max(1, ...w.map((x) => x.n));
-    return `<div class="done-list" data-done-list>${all.slice(0, limit).map(doneCard).join('')}</div>
+    // The cards and the graph move in once per visit, not on every redraw; a task finished just now drops in on top.
+    const fresh = !doneList.ids, was = doneList.ids;
+    const landed = was && all[0] && !was.has(all[0].id) && Date.now() - new Date(all[0].completed_at) < 10000;
+    doneList.ids = new Set(all.map((t) => t.id));
+    if (landed) doneList.top = 0;
+    return `<div class="done-list ${fresh ? 'is-fresh' : landed ? 'has-new' : ''}" data-done-list>${all.slice(0, limit).map(doneCard).join('')}</div>
       ${state.doneLimit && rest > 0 ? `<button type="button" class="btn" data-done-more>Show ${Math.min(rest, DONE_STEP)} more</button>` : ''}
-      <div class="fin-card"><span>Finished last week</span><b>${nTasks(w[6].n)}</b>
+      <div class="fin-card ${fresh ? 'is-fresh' : ''}"><span>Finished last week</span><b>${nTasks(w[6].n)}</b>
         <div class="fin-bars">${w.map((x, i) => `<i class="${i === 6 ? 'on' : ''}" style="height:${Math.max(4, Math.round(46 * x.n / max))}px" title="Week of ${esc(fmtDate(x.from))}: ${nTasks(x.n)}"></i>`).join('')}</div>
         <div class="fin-x"><span>${esc(fmtDate(w[0].from))}</span><span>This week</span></div></div>`;
   };
