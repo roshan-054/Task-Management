@@ -261,13 +261,13 @@ function applyBranding() {
       const type = (brandValue.icon || '').match(/^data:([^;]+)/)?.[1] || 'image/png';
       const json = {
         name, short_name: name.slice(0, 12), description: 'Team task management with live updates and KPI profiles.',
-        start_url: base, scope: base, display: 'standalone', background_color: '#e4d9e4', theme_color: '#e4d9e4',
+        start_url: base, scope: base, display: 'standalone', background_color: '#1c1c22', theme_color: '#1c1c22',
         icons: brandValue.icon ? [{ src: brandValue.icon, sizes: '512x512', type, purpose: 'any' }]
           : [192, 512].map((n) => ({ src: new URL(`icons/icon-${n}.png${ICON_V}`, base).href, sizes: `${n}x${n}`, type: 'image/png' })),
       };
       manifestUrl = URL.createObjectURL(new Blob([JSON.stringify(json)], { type: 'application/manifest+json' }));
       man.href = manifestUrl;
-    } else man.href = 'manifest.webmanifest' + ICON_V;
+    } else man.href = 'manifest.webmanifest?v=62';
   }
 }
 // Read an image file, fit it into a transparent square and return a small data URL.
@@ -599,9 +599,13 @@ const sheetHead = (title) => `<div class="sheet-head"><h2>${esc(title)}</h2><but
 function applyTheme(t) {
   if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme;
   try { t ? localStorage.setItem('taskflow-theme', t) : localStorage.removeItem('taskflow-theme'); } catch {}
+  paintTitleBar();
 }
 try { const t = localStorage.getItem('taskflow-theme'); if (t) document.documentElement.dataset.theme = t; } catch {}
 const isDark = () => document.documentElement.dataset.theme === 'dark';
+// The window's title bar (and the phone's status bar) matches the frame: --side in styles.css.
+function paintTitleBar() { document.querySelector('meta[name="theme-color"]')?.setAttribute('content', isDark() ? '#27272d' : '#1c1c22'); }
+paintTitleBar();
 
 // =====================================================================
 //  Auth screens
