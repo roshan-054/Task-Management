@@ -169,8 +169,13 @@ function createTask(payload) {
     completed_at: payload.status === 'completed' ? stamp() : null };
   return { row, saved: saves.add('tasks', row, () => store.createTask({ ...payload, id: row.id }), { top: true, after: payload.parent_id }) };
 }
-const saveTask = (id, patch) => saves.patch('tasks', id, 'status' in patch && patch.status !== byId(state.tasks, id)?.status
-  ? { ...patch, completed_at: patch.status === 'completed' ? stamp() : null } : patch, () => store.updateTask(id, patch));
+function saveTask(id, patch) {
+  const t = byId(state.tasks, id);
+  // The day shown for this repeat is not in the database yet (see onRepeatDay): the next one is counted from it.
+  if (t?.due_moved && patch.status === 'completed' && !('due_date' in patch) && canEditTask(t)) patch = { ...patch, due_date: t.due_date };
+  return saves.patch('tasks', id, 'status' in patch && patch.status !== t?.status
+    ? { ...patch, completed_at: patch.status === 'completed' ? stamp() : null } : patch, async () => onRepeatDay(await store.updateTask(id, patch)));
+}
 const removeTask = (id) => saves.remove('tasks', id, () => store.deleteTask(id));
 const saveTodo = (id, patch) => saves.patch('todos', id, 'done' in patch ? { ...patch, done_at: patch.done ? stamp() : null } : patch, () => store.updateTodo(id, patch));
 function createTodo(title, position, taskId = null, listId = null) {
@@ -178,7 +183,7 @@ function createTodo(title, position, taskId = null, listId = null) {
   return { row, saved: saves.add('todos', row, () => store.addTodo(title, position, taskId, listId, row.id), { after: taskId }) };
 }
 const removeTodo = (id) => saves.remove('todos', id, () => store.deleteTodo(id));
-async function loadTasks() { const since = performance.now(); state.tasks = saves.merge('tasks', await store.listTasks(), since); }
+async function loadTasks() { const since = performance.now(); state.tasks = saves.merge('tasks', await store.listTasks(), since).map(onRepeatDay); }
 window.addEventListener('beforeunload', (e) => { if (saves.busy()) e.preventDefault(); });
 
 const byId = (list, id) => list.find((x) => x.id === id);
@@ -717,7 +722,7 @@ async function loadAll() {
     store.listTodos().catch((e) => { personalError = e.message; return []; }), store.listReminders().catch(() => []),
   ]);
   Object.assign(state, { profiles, departments, teams, notifications, platforms, settings, projects, reminders, personalError,
-    tasks: saves.merge('tasks', tasks, since), remarks: saves.merge('remarks', remarks, since), todos: saves.merge('todos', todos, since) });
+    tasks: saves.merge('tasks', tasks, since).map(onRepeatDay), remarks: saves.merge('remarks', remarks, since), todos: saves.merge('todos', todos, since) });
   if (state.settings) setBranding(state.settings.find((x) => x.key === 'branding')?.value || {});
   // listReminders returns [] both when empty and before migration 009; tasks.due_time tells us which.
   state.remindersReady = store.mode === 'demo' || state.tasks.some((t) => 'due_time' in t) || state.reminders.length > 0;
@@ -734,7 +739,7 @@ function scheduleRefresh(what = 'tasks') {
       else {
         const [tasks, remarks, reminders, projects] = await Promise.all([store.listTasks(), store.listRemarks().catch(() => null), store.listReminders().catch(() => null), projectsReady() ? store.listProjects().catch(() => null) : null]);
         if (no !== refreshNo) return;   // a newer refresh has started
-        state.tasks = saves.merge('tasks', tasks, since);
+        state.tasks = saves.merge('tasks', tasks, since).map(onRepeatDay);
         if (remarks) state.remarks = saves.merge('remarks', remarks, since);
         if (reminders) state.reminders = reminders;
         if (projects) state.projects = projects;
@@ -754,7 +759,7 @@ function scheduleRefresh(what = 'tasks') {
 const typingInPage = () => { const el = document.activeElement; return !!el?.closest('#view') && (el.isContentEditable || (el.matches('input:not([type=checkbox], [type=radio]), textarea') && !!el.value)); };
 // What the task pages were last drawn from. When a refresh brings nothing new (often just my own change
 // coming back), the page is left alone. The minute is part of it, because times and "overdue" move on.
-const ONLY_TASKS = /^#\/(tasks|assigned|all|waiting|calendar)$/;
+const ONLY_TASKS = /^#\/(tasks|assigned|all|waiting|calendar|repeating)$/;
 const UNSEEN = new Set(['updated_at', 'created_at', 'started_at', 'repeat_spawned']);
 let drawnAs = '';
 function drawing() {
@@ -815,6 +820,7 @@ function navItems() {
     { hash: '#/tasks', label: 'My Tasks', ic: icon.check, count: () => shownNow(myTaskList()).filter((t) => t.status !== 'completed').length },
     { hash: '#/waiting', label: 'Waiting on Me', ic: icon.at, count: () => waitingOnMe().length },
     { hash: '#/calendar', label: 'Calendar', ic: icon.cal },
+    { hash: '#/repeating', label: 'Repeating', ic: icon.repeat },
   ];
   const personal = [{ section: 'Personal' },
     { hash: '#/todo', label: 'To-do', ic: icon.list, count: () => state.todos.filter((t) => !t.done && !t.pending).length },
@@ -1053,6 +1059,7 @@ function route() {
   else if (h === '#/todo') renderTodos();
   else if (h === '#/reports') renderReports();
   else if (h === '#/calendar') renderCalendar();
+  else if (h === '#/repeating') renderRepeating();
   else if (h === '#/projects' && projectsReady()) renderProjects();
   else if (h.startsWith('#/projects/') && projectsReady()) renderProject(decodeURIComponent(h.slice(11)));
   else if (h === '#/notifications') renderNotificationsPage();
@@ -1197,7 +1204,7 @@ function renderTaskView() {
         <b>Sort by</b><div class="opts">${SORTS.map(([v, l]) => opt('sort', v, l)).join('')}</div>` : ''}
       <b>Priority</b><div class="opts">${opt('priority', 'all', 'All')}${PRIORITIES.map((p) => opt('priority', p.id, p.label)).join('')}</div>
       ${platChoices.length ? `<b>Platform</b><div class="opts">${opt('platform', 'all', 'All')}${platChoices.map((pl) => opt('platform', pl.id, `${pl.name}${multiDept ? `, ${deptName(pl.department_id)}` : ''}${pl.archived ? ' (removed)' : ''}`)).join('')}${opt('platform', 'none', 'No platform')}</div>` : ''}
-      ${upcomingN ? `<label class="fp-row"><input type="checkbox" id="f-uprep" ${state.showUpcomingRepeats ? 'checked' : ''}><span>Show ${upcomingN} upcoming repeat${upcomingN === 1 ? '' : 's'}<small>Repeating tasks show up here on the day they are due. The Calendar always has them.</small></span></label>` : ''}
+      ${upcomingN ? `<label class="fp-row"><input type="checkbox" id="f-uprep" ${state.showUpcomingRepeats ? 'checked' : ''}><span>Show ${upcomingN} upcoming repeat${upcomingN === 1 ? '' : 's'}<small>Repeating tasks show up here on the day they are due. The Calendar and the Repeating page always have them.</small></span></label>` : ''}
       <div class="fp-foot">${filtersActive() ? `<button type="button" class="btn" id="f-clear">Clear filters</button>` : ''}${phone && canBulkImport() ? `<button type="button" class="btn" data-import>${icon.upload(16)}Import</button>` : ''}${phone ? `<button type="button" class="btn" data-export>${icon.download(16)}Export</button>` : ''}<span class="grow"></span><button type="button" class="btn primary" data-fclose>Done</button></div></div>` : '';
   const tools = `<div class="fwrap"><button type="button" class="btn ${nFilters ? 'is-set' : ''}" data-ftoggle aria-expanded="${filterOpen}">${icon.sliders(16)}<span>Filter</span>${nFilters ? `<b class="n">${nFilters}</b>` : ''}</button>${panel}</div>
     <button type="button" class="btn" id="f-sort" aria-haspopup="menu" aria-label="Sort by">${esc(SORTS.find(([v]) => v === f.sort)?.[1] || 'Due date')}${icon.chev(14)}</button>
@@ -1339,6 +1346,19 @@ const repeatLong = (t) => { const d = repeatDays(t); return d ? `Every week on $
 const repeatShort = (t) => { const d = repeatDays(t); return d ? `Weekly · ${dayNames(d)}` : REPEAT_SHORT[t.repeat]; };
 // First date on or after `from` (YYYY-MM-DD) that falls on one of the days.
 const nextOnDays = (from, days) => { const d = new Date(from + 'T00:00:00'); for (let i = 0; i < 7 && !days.includes(d.getDay() || 7); i++) d.setDate(d.getDate() + 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+// The weekdays a repeat is held to, or null when any date will do.
+const fixedDays = (t) => t?.repeat === 'weekdays' ? [1, 2, 3, 4, 5] : repeatDays(t);
+// An open repeat is always due on one of its days. One saved with another date (a "Mon" repeat due on
+// a Wednesday) counts as due on the next of its days, so it doesn't show up early or turn overdue.
+function onRepeatDay(t) {
+  if (!t) return t;
+  const days = t.status !== 'completed' && t.due_date ? fixedDays(t) : null;
+  t.due_moved = !!days && !days.includes(isoDow(t.due_date));
+  if (t.due_moved) t.due_date = nextOnDays(t.due_date, days);
+  return t;
+}
+const canEditRepeat = (t) => t.created_by === state.me.id || isAdmin();
+const fmtDay = (ymd) => `${dayOf(ymd).toLocaleDateString('en-IN', { weekday: 'short' })}, ${fmtDate(ymd)}`;
 const repeatDaysReady = () => store.mode === 'demo' || state.tasks.some((t) => 'repeat_days' in t);
 const repeatReady = () => store.mode === 'demo' || state.tasks.some((t) => 'repeat' in t);
 const STATUS_HINT = { not_started: 'Not picked up yet', in_progress: 'Being worked on', on_hold: 'Paused or blocked', completed: 'Done' };
@@ -1506,7 +1526,7 @@ async function completeLinkedTodos(taskId) {
 }
 
 // Draw the current page again when it shows tasks.
-const redrawPage = () => { if (/^#\/(tasks|assigned|all|waiting|calendar|projects|team-kpi|departments)/.test(location.hash)) route(); };
+const redrawPage = () => { if (/^#\/(tasks|assigned|all|waiting|calendar|repeating|projects|team-kpi|departments)/.test(location.hash)) route(); };
 async function resolveBlocker(id) {
   await saves.patch('remarks', id, { resolved_at: stamp(), resolved_by: state.me.id }, () => store.resolveRemark(id, true));
   toast('Blocker resolved', 'Everyone involved has been notified.', 'green', icon.check);
@@ -1662,7 +1682,7 @@ function openTask(t) {
           ${parent ? detailRow('Part of', esc(parent.title)) : ''}
           <div data-dates-slot></div>
           ${t.started_at ? detailRow('Started', esc(fmtDate(localDay(t.started_at)))) : ''}
-          ${t.repeat && REPEATS[t.repeat] ? detailRow('Repeats', esc(repeatLong(t))) : ''}
+          ${t.repeat && REPEATS[t.repeat] ? detailRow('Repeats', canEditRepeat(t) && t.status !== 'completed' ? `<button type="button" class="td-date" data-td-repeat aria-haspopup="dialog" title="Change repeat"><span>${esc(repeatLong(t))}</span>${icon.pencil(14)}</button>` : esc(repeatLong(t))) : ''}
           ${t.completed_at && t.status === 'completed' ? detailRow('Finished', `<span class="fin">${icon.check(14)}${esc(fmtDate(localDay(t.completed_at)))}</span>`) : ''}
           ${t.status === 'completed' || !state.remindersReady ? '' : `<details class="td-rem"><summary><span>Reminder</span><div data-rem-label>${rem ? esc(fmtWhen(rem.remind_at)) : 'None set'}</div>${icon.chev(16)}</summary><div data-reminders></div></details>`}
         </div>
@@ -1696,7 +1716,7 @@ function openTask(t) {
       $('[data-td-date]', ov)?.addEventListener('click', (e) => {
         const c = live();
         openDatePop(e.currentTarget, { from: (range && c.start_date) || c.due_date || '', to: c.due_date || c.start_date || '', range, clear: !c.repeat && !isMeeting(c), onDone: (a, b) => {
-          const rd = repeatDays(c), due = rd && b ? nextOnDays(b, rd) : b;   // weekly repeats stay on their weekdays
+          const rd = fixedDays(c), due = rd && b ? nextOnDays(b, rd) : b;   // weekly repeats stay on their weekdays
           saveDates(c, { due_date: due || null, ...(range ? { start_date: a || null } : c.start_date && due && c.start_date > due ? { start_date: due } : {}), ...(!due && c.due_time ? { due_time: null } : {}) });
         } });
       });
@@ -1719,6 +1739,7 @@ function openTask(t) {
     const reminders = rb && mountReminders(rb, { task: t, getDue: () => ({ date: live().due_date, time: live().due_time }), live: true });
     $('[data-close-go]', ov)?.addEventListener('click', () => closeSheet());
     $('[data-td-dup]', ov).addEventListener('click', () => duplicateTask(live()));
+    $('[data-td-repeat]', ov)?.addEventListener('click', () => openRepeatEditor(live()));
     $('[data-td-edit]', ov)?.addEventListener('click', () => openTaskEditor(live()));
     $('[data-td-del]', ov)?.addEventListener('click', () => deleteTaskAsk(live()));
   });
@@ -1972,7 +1993,7 @@ function openTaskEditor(t = null, prefill = {}, opts = {}) {
       const due = $('#t-due', ov).value;
       const off = due && !d.includes(isoDow(due));
       $('#t-repeat-hint', ov).textContent = off
-        ? `This one is due ${WEEKDAYS[isoDow(due) - 1][1]}, then every ${dayNames(d, ' & ')}.`
+        ? `Will be due ${fmtDay(nextOnDays(due, d))}, the next ${dayNames(d, ' or ')}.`
         : `Next one is created on the next ${dayNames(d, ' or ')} when this is completed.`;
     };
     // Until a day is picked by hand, the day follows the due date.
@@ -1984,10 +2005,14 @@ function openTaskEditor(t = null, prefill = {}, opts = {}) {
     $('#t-repeat', ov).addEventListener('change', () => { syncDaysToDue(); repeatHint(); });
     $$('.day-chip', ov).forEach((b) => b.addEventListener('click', () => {
       const n = +b.dataset.day;
+      const due = $('#t-due', ov).value;
+      if (!daysTouched && !due) days.clear();   // today's weekday was only a suggestion
       if (days.has(n) && days.size === 1) return;  // keep at least one day
       if (days.has(n)) days.delete(n); else days.add(n);
       daysTouched = true;
-      b.classList.toggle('on', days.has(n)); b.setAttribute('aria-pressed', String(days.has(n)));
+      $$('.day-chip', ov).forEach((x) => { const on = days.has(+x.dataset.day); x.classList.toggle('on', on); x.setAttribute('aria-pressed', String(on)); });
+      // The due date moves along to a picked day, so a "Mon" repeat is really due on a Monday.
+      if (!due || !days.has(isoDow(due))) { $('#t-due', ov).value = nextOnDays(due > localToday() ? due : localToday(), [...days]); rem?.redraw(); }
       repeatHint(); saveDraft();
     }));
     repeatHint();
@@ -2061,7 +2086,9 @@ function openTaskEditor(t = null, prefill = {}, opts = {}) {
       const rd = rp === 'weekly' ? [...days].sort((a, b) => a - b) : null;
       if (rd || repeatDaysReady()) payload.repeat_days = rd;
       if (proj) Object.assign(payload, { start_date: startOn || payload.due_date || null, ...(editing ? {} : { project_id: proj.id, parent_id: data.parent_id || null }) });
-      if (rp && !payload.due_date) payload.due_date = rd ? nextOnDays(localToday(), rd) : localToday();
+      const held = fixedDays({ repeat: rp, repeat_days: rd });
+      if (rp && !payload.due_date) payload.due_date = localToday();
+      if (held) payload.due_date = nextOnDays(payload.due_date, held);
       if (kind === 'meeting' || (meetingsReady() && 'task_type' in data)) { payload.task_type = kind; payload.attendees = kind === 'meeting' ? [...attendees] : []; }
       if (auto && !payload.assigned_to) payload.assigned_to = state.me.id;
       if (!payload.title) return { payload, error: kind === 'meeting' ? 'Give the meeting a title.' : 'Give the task a title.', focus: '#t-title' };
@@ -4218,6 +4245,11 @@ async function moveTaskTo(id, iso) {
   const t = byId(state.tasks, id);
   if (!t || t.due_date === iso) return;
   if (!canEditTask(t)) { toast('Only the person who created this task can change its date', '', 'gray', icon.lock); return; }
+  const held = fixedDays(t);
+  if (held && t.status !== 'completed' && !held.includes(isoDow(iso))) {
+    toast(`"${t.title}" repeats on ${dayNames(held)}`, 'Change its repeat days to move it to another weekday.', 'blue', icon.repeat, canEditRepeat(t) ? { action: 'Change days', onAction: () => openRepeatEditor(t) } : {});
+    return;
+  }
   const prev = t.due_date;
   const show = () => { if (location.hash === '#/calendar') renderCalendar(); updateCounts(); };
   const move = async (day) => {
@@ -4230,6 +4262,113 @@ async function moveTaskTo(id, iso) {
     const undo = () => move(prev).catch((e) => { fail(e); show(); });
     toast('Due date moved', `"${t.title}" is now due ${fmtDate(iso)}.`, 'blue', icon.cal, { action: 'Undo', onAction: undo });
   } catch (e) { fail(e); show(); }
+}
+
+// =====================================================================
+//  Repeating: every repeating task in one list, with the days it comes up
+// =====================================================================
+function nextRepeat(iso, repeat, days) {
+  if (repeat === 'weekdays') return nextOnDays(isoOf(addDays(dayOf(iso), 1)), [1, 2, 3, 4, 5]);
+  if (repeat === 'weekly') return days?.length ? nextOnDays(isoOf(addDays(dayOf(iso), 1)), days) : isoOf(addDays(dayOf(iso), 7));
+  if (repeat === 'monthly') { const d = dayOf(iso), last = new Date(d.getFullYear(), d.getMonth() + 2, 0).getDate(); return isoOf(new Date(d.getFullYear(), d.getMonth() + 1, Math.min(d.getDate(), last))); }
+  return isoOf(addDays(dayOf(iso), 1));
+}
+const repeatingTasks = () => state.tasks.filter((t) => t.repeat && REPEATS[t.repeat] && t.status !== 'completed' && (t.created_by === state.me.id || t.assigned_to === state.me.id || isAttendee(t)))
+  .sort((a, b) => (a.due_date || '9999').localeCompare(b.due_date || '9999') || (a.due_time || '99').localeCompare(b.due_time || '99') || a.title.localeCompare(b.title));
+
+function renderRepeating() {
+  const list = repeatingTasks(), today = localToday();
+  const when = (t) => !t.due_date ? 'No date' : t.due_date === today ? 'Today' : fmtDay(t.due_date);
+  $('#view').innerHTML = pageHTML({ ic: icon.repeat, tone: 'blue', title: 'Repeating', sub: 'Tasks and meetings that repeat. Each one joins your task list on its day.', primary: newTaskBtn() }, list.length
+    ? `<div class="tb-wrap"><table class="tb is-click rp-list"><thead><tr><th>Task</th><th>Repeats</th><th>Next on</th><th>Time</th><th>For</th><th></th></tr></thead><tbody>
+      ${list.map((t) => { const late = dueInfo(t)?.state === 'overdue', ppl = isMeeting(t) ? attendeesOf(t) : [person(t.assigned_to)];
+        return `<tr data-id="${esc(t.id)}">
+        <td><button type="button" class="rp-name" data-open="${esc(t.id)}">${esc(t.title)}</button>${isMeeting(t) ? `<span class="pill tone-purple">${icon.people(12)}Meeting</span>` : ''}</td>
+        <td>${esc(repeatLong(t))}</td>
+        <td>${esc(when(t))}${late ? '<small class="bad">Overdue</small>' : ''}</td>
+        <td>${t.due_time ? esc(fmtTime(t.due_time)) : 'Any time'}</td>
+        <td><span class="lv-person">${isMeeting(t) ? avatarStack(ppl, 3) : avatar(ppl[0], 'sm')}<span>${isMeeting(t) ? esc(namesLine(ppl) || 'No one tagged') : ppl[0].id === state.me.id ? 'You' : esc(ppl[0].full_name)}</span></span></td>
+        <td class="act">${canEditRepeat(t) ? `<button type="button" class="btn" data-repeat-edit="${esc(t.id)}" aria-label="Change days for ${esc(t.title)}">${icon.pencil(15)}Change days</button>` : ''}</td></tr>`; }).join('')}</tbody></table></div>`
+    : `<div class="empty"><div class="art">${icon.repeat(30)}</div><h3>Nothing repeats yet</h3><p>Pick a repeat when you create a task, and it will be listed here.</p></div>`, 'rp-page');
+  $$('.rp-list tbody tr').forEach((row) => row.addEventListener('click', (e) => {
+    const t = byId(state.tasks, row.dataset.id); if (!t) return;
+    if (e.target.closest('[data-repeat-edit]')) openRepeatEditor(t); else openTask(t);
+  }));
+}
+
+// Change when a repeating task comes up from now on. Finished ones keep their dates.
+function openRepeatEditor(t) {
+  const today = localToday(), series = t.repeat_parent || t.id;
+  const doneToday = state.tasks.some((x) => x.id !== t.id && (x.id === series || x.repeat_parent === series) && x.status === 'completed' && (x.due_date === today || (x.completed_at && localDay(x.completed_at) === today)));
+  const soonest = doneToday ? isoOf(addDays(dayOf(today), 1)) : today;
+  const from = t.due_date && t.due_date > isoOf(addDays(dayOf(today), 7)) ? t.due_date : soonest;   // one that starts later still starts later
+  const days = new Set(repeatDays(t) || [isoDow(t.due_date)]);
+  openSheet(`${sheetHead('Change repeat')}
+    <form id="repeat-form" novalidate><div class="sheet-body">
+      <div class="error on-top" id="rp-error" role="alert"></div>
+      <p class="rp-for">${esc(t.title)}</p>
+      <div class="field"><label for="rp-every">Repeat</label><select class="select" id="rp-every">${Object.entries(REPEATS).map(([k, v]) => `<option value="${k}" ${t.repeat === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+        <div class="day-chips" id="rp-days" role="group" aria-label="Repeat every week on">${WEEKDAYS.map(([n, l]) => `<button type="button" class="day-chip" data-day="${n}">${l}</button>`).join('')}</div></div>
+      <div class="row">
+        <div class="field"><label>Next on</label><input type="hidden" id="rp-due" value="${esc(t.due_date || '')}"></div>
+        <div class="field"><label>Time</label><input type="hidden" id="rp-time" value="${esc((t.due_time || '').slice(0, 5))}"><div data-timepick></div></div>
+      </div>
+      <p class="rp-next" id="rp-next" aria-live="polite"></p>
+    </div>
+    <div class="sheet-foot"><button type="button" class="btn danger-ghost" id="rp-stop">Stop repeating</button><span class="grow"></span>
+      <button type="button" class="btn" data-close>Cancel</button><button type="submit" class="btn primary">Save changes</button></div></form>`, (ov) => {
+    ov.firstElementChild.classList.add('sheet-mid');
+    const every = $('#rp-every', ov), due = $('#rp-due', ov), time = $('#rp-time', ov);
+    mountDateInput(due); mountTimePicker($('[data-timepick]', ov), time);
+    const picked = () => every.value === 'weekly' ? [...days].sort((a, b) => a - b) : null;
+    const held = () => fixedDays({ repeat: every.value, repeat_days: picked() });
+    const draw = () => {
+      $('#rp-days', ov).hidden = every.value !== 'weekly';
+      $$('.day-chip', ov).forEach((b) => { const on = days.has(+b.dataset.day); b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
+      const dates = [due.value || from]; while (dates.length < 4) dates.push(nextRepeat(dates[dates.length - 1], every.value, picked()));
+      $('#rp-next', ov).innerHTML = `<b>Comes up on</b> ${dates.map((d) => esc(fmtDay(d))).join(' · ')}`;
+    };
+    // New days: the next one is the first of them from today. One that is due or late stays if its day is still picked.
+    const redate = () => {
+      const h = held();
+      if (h && !(t.due_date && t.due_date <= today && h.includes(isoDow(t.due_date)))) due.value = nextOnDays(from, h);
+      else due.value = t.due_date || from;
+      draw();
+    };
+    every.addEventListener('change', redate);
+    $$('.day-chip', ov).forEach((b) => b.addEventListener('click', () => {
+      const n = +b.dataset.day;
+      if (days.has(n) && days.size === 1) return;   // keep at least one day
+      if (days.has(n)) days.delete(n); else days.add(n);
+      redate();
+    }));
+    due.addEventListener('change', () => { const h = held(); if (due.value && h) due.value = nextOnDays(due.value, h); draw(); });
+    draw();
+    const save = async (patch, done) => {
+      closeSheet();
+      const saved = saveTask(t.id, patch);
+      route();
+      try {
+        const now = await saved;
+        const mine = reminderSelection(t.id, state.me.id);   // "1 hour before" moves along
+        if (state.remindersReady && mine.offsets.size && now?.due_date) await syncReminders(now, state.me.id, mine);
+        done();
+      } catch (ex) { fail(ex); route(); }
+    };
+    $('#repeat-form', ov).addEventListener('submit', (e) => {
+      e.preventDefault();
+      const patch = { repeat: every.value, due_date: due.value || from };
+      if ((time.value || '') !== (t.due_time || '').slice(0, 5)) patch.due_time = time.value || null;
+      if (picked() || repeatDaysReady()) patch.repeat_days = picked();
+      save(patch, () => toast('Repeat changed', `"${t.title}" is next due ${fmtDay(patch.due_date)}.`, 'green', icon.repeat));
+    });
+    $('#rp-stop', ov).addEventListener('click', () => {
+      const old = { repeat: t.repeat, ...('repeat_days' in t ? { repeat_days: t.repeat_days } : {}) };
+      const patch = { repeat: null, ...('repeat_days' in t ? { repeat_days: null } : {}), ...(t.due_moved ? { due_date: t.due_date } : {}) };
+      save(patch, () => toast('Repeat stopped', `"${t.title}" stays as a one-time task${t.due_date ? `, due ${fmtDay(t.due_date)}` : ''}.`, 'gray', icon.repeat, {
+        action: 'Undo', onAction: () => { const back = saveTask(t.id, old); route(); back.catch((ex) => { fail(ex); route(); }); } }));
+    });
+  });
 }
 
 // =====================================================================
