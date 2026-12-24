@@ -220,7 +220,7 @@ const canBulkImport = () => {
 // first paint (and the sign-in page) already shows them.
 // The number after ?v= makes browsers and installed copies of the app fetch the icons again. Raise it here,
 // in index.html and in manifest.webmanifest whenever a file in icons/ changes.
-const ICON_V = '?v=56';
+const ICON_V = '?v=63';
 const DEFAULT_ICON = 'icons/icon.svg' + ICON_V;
 const DEFAULT_FAVICONS = [...document.querySelectorAll('link[rel~="icon"]')].map((l) => l.cloneNode());
 let brandValue = (() => { try { return JSON.parse(localStorage.getItem('taskflow-brand') || '{}') || {}; } catch { return {}; } })();
@@ -267,7 +267,7 @@ function applyBranding() {
       };
       manifestUrl = URL.createObjectURL(new Blob([JSON.stringify(json)], { type: 'application/manifest+json' }));
       man.href = manifestUrl;
-    } else man.href = 'manifest.webmanifest?v=62';
+    } else man.href = 'manifest.webmanifest?v=65';
   }
 }
 // Read an image file, fit it into a transparent square and return a small data URL.
