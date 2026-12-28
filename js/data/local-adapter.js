@@ -409,8 +409,28 @@ export class LocalAdapter {
     this.save(db); this.emit({ kind: 'project' });
   }
   async teamWorkload() { return null; }   // the app then counts the tasks it already has
+  // Mirrors roll_missed_repeats() in migrations/023_missed_repeats.sql.
+  rollMissed(db) {
+    const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const today = iso(new Date());
+    let moved = false;
+    db.tasks.forEach((t) => {
+      const days = t.repeat === 'daily' ? [1, 2, 3, 4, 5, 6, 7] : t.repeat === 'weekdays' ? [1, 2, 3, 4, 5] : t.repeat === 'weekly' ? [...new Set((t.repeat_days || []).map(Number))] : [];
+      if (days.length < 2 || t.status === 'completed' || t.repeat_spawned || !t.due_date || t.due_date >= today) return;
+      const d = new Date(today + 'T00:00:00');
+      while (!days.includes(d.getDay() || 7)) d.setDate(d.getDate() + 1);
+      const shift = d - new Date(t.due_date + 'T00:00:00');
+      t.due_date = iso(d); moved = true;
+      (db.reminders || []).filter((r) => r.task_id === t.id && r.offset_minutes != null).forEach((r) => {
+        r.remind_at = new Date(new Date(r.remind_at).getTime() + shift).toISOString();
+        r.sent_at = r.remind_at > now() ? null : r.sent_at || now();
+      });
+    });
+    if (moved) this.save(db);
+  }
   async listTasks() {
     const db = this.db; const me = this.me(db);
+    this.rollMissed(db);
     return clone(db.tasks.filter((t) => this.canSee(me, t, db))).sort((a, b) => b.created_at.localeCompare(a.created_at));
   }
   notify(db, user_id, task, type, message) {
