@@ -1386,13 +1386,19 @@ const repeatShort = (t) => { const d = repeatDays(t); return d ? `Weekly · ${da
 const nextOnDays = (from, days) => { const d = new Date(from + 'T00:00:00'); for (let i = 0; i < 7 && !days.includes(d.getDay() || 7); i++) d.setDate(d.getDate() + 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 // The weekdays a repeat is held to, or null when any date will do.
 const fixedDays = (t) => t?.repeat === 'weekdays' ? [1, 2, 3, 4, 5] : repeatDays(t);
+// The weekdays of a repeat that comes up more than once a week, else null. Weekly and monthly ones stay overdue
+// until they are done, and so does a finished one that was opened again: the one after it already exists.
+const oftenDays = (t) => { const d = t.repeat_spawned ? null : t.repeat === 'daily' ? [1, 2, 3, 4, 5, 6, 7] : fixedDays(t); return d?.length > 1 ? d : null; };
 // An open repeat is always due on one of its days. One saved with another date (a "Mon" repeat due on
 // a Wednesday) counts as due on the next of its days, so it doesn't show up early or turn overdue.
+// A repeat that comes up more than once a week doesn't pile up either: when its day passes, it waits for
+// the next one. (roll_missed_repeats() in migration 023 does the same to the stored date.)
 function onRepeatDay(t) {
   if (!t) return t;
-  const days = t.status !== 'completed' && t.due_date ? fixedDays(t) : null;
-  t.due_moved = !!days && !days.includes(isoDow(t.due_date));
-  if (t.due_moved) t.due_date = nextOnDays(t.due_date, days);
+  const open = t.status !== 'completed' && t.due_date, days = open ? fixedDays(t) : null, often = open ? oftenDays(t) : null, today = localToday();
+  const day = often && t.due_date < today ? nextOnDays(today, often) : days ? nextOnDays(t.due_date, days) : t.due_date;
+  t.due_moved = day !== t.due_date;
+  t.due_date = day;
   return t;
 }
 const canEditRepeat = (t) => t.created_by === state.me.id || isAdmin();
@@ -4317,7 +4323,7 @@ const repeatingTasks = () => state.tasks.filter((t) => isRepeating(t) && (t.crea
 
 function renderRepeating() {
   const list = repeatingTasks();
-  $('#view').innerHTML = pageHTML({ ic: icon.repeat, tone: 'blue', title: 'Repeating', sub: 'Tasks and meetings that repeat. Each one joins your task list on its day.', primary: newTaskBtn() }, list.length ? repeatTable(list) : noRepeats(), 'rp-page');
+  $('#view').innerHTML = pageHTML({ ic: icon.repeat, tone: 'blue', title: 'Repeating', sub: 'Tasks and meetings that repeat. Each one joins your task list on its day. If it repeats more than once a week, a missed day clears itself.', primary: newTaskBtn() }, list.length ? repeatTable(list) : noRepeats(), 'rp-page');
   bindRepeatTable();
 }
 const noRepeats = () => `<div class="empty"><div class="art">${icon.repeat(30)}</div><h3>Nothing repeats yet</h3><p>Pick a repeat when you create a task, and it will be listed here.</p></div>`;
@@ -4631,7 +4637,12 @@ function mountTimePicker(box, input) {
 let reminderTimer = null;
 function startReminderLoop() {
   clearInterval(reminderTimer);
-  const tick = () => { if (state.me) store.fireMyReminders().catch(() => {}); };
+  let day = localToday();
+  const tick = () => {
+    if (!state.me) return;
+    store.fireMyReminders().catch(() => {});
+    if (day !== localToday()) { day = localToday(); scheduleRefresh(); }   // left open overnight
+  };
   tick();
   reminderTimer = setInterval(tick, 30e3);
 }
