@@ -629,6 +629,7 @@ function renderAuth(mode = 'signin') {
         <button class="btn primary block" type="submit">${mode === 'signin' ? 'Sign in' : mode === 'activate' ? 'Create account' : 'Email me a reset link'}</button>
       </form>
       <div class="auth-links">${mode === 'signin' ? `<a href="#" data-mode="activate">Activate your account</a><a href="#" data-mode="reset">Forgot password?</a>` : `<a href="#" data-mode="signin">Back to sign in</a>`}</div>
+      <p class="auth-note"><span data-brand-name>${esc(appName())}</span> is a private team workspace. Only people added by the team's admin can sign in, using the login made for this app. Never enter your Google, bank or other passwords here.</p>
       ${demo && mode === 'signin' ? `<div class="demo-box"><p>Demo: data stays in this browser. Pick an account (password demo123).</p><div class="opts">${store.demoAccounts.map((a) => `<button type="button" class="opt" data-demo="${esc(a.email)}">${esc(a.label)}</button>`).join('')}</div></div>` : ''}
   </div></main>`;
 
