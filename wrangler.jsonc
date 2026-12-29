@@ -1,0 +1,8 @@
+{
+	// Cloudflare serves the finished pages as plain files; there is no server code.
+	"name": "task-management",
+	"compatibility_date": "2026-12-01",
+	"workers_dev": true,
+	"preview_urls": false,
+	"assets": { "directory": "./" }
+}
