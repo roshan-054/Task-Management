@@ -110,6 +110,10 @@ When a new version adds database changes, run the matching file in `supabase/mig
 
 The `.nojekyll` file is already included so GitHub serves the files as they are.
 
+## Cloudflare
+
+Cloudflare Workers also serves the app, from the same `main` branch. `wrangler.jsonc` holds the settings, and the project name in Cloudflare must be the `name` in it. Files listed in `.assetsignore` are not served. A new address must also be in Supabase's **Site URL / Redirect URLs**.
+
 ## Moving to another host later
 
 - **Frontend:** it is static files. Drag the folder into Netlify, Vercel or Cloudflare Pages, or copy it to any web server. No build command, publish directory `/`.
