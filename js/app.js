@@ -220,7 +220,7 @@ const canBulkImport = () => {
 // first paint (and the sign-in page) already shows them.
 // The number after ?v= makes browsers and installed copies of the app fetch the icons again. Raise it here,
 // in index.html and in manifest.webmanifest whenever a file in icons/ changes.
-const ICON_V = '?v=68';
+const ICON_V = '?v=69';
 const DEFAULT_ICON = 'icons/icon.svg' + ICON_V;
 const DEFAULT_FAVICONS = [...document.querySelectorAll('link[rel~="icon"]')].map((l) => l.cloneNode());
 let brandValue = (() => { try { return JSON.parse(localStorage.getItem('taskflow-brand') || '{}') || {}; } catch { return {}; } })();
@@ -270,7 +270,7 @@ function applyBranding() {
       };
       manifestUrl = URL.createObjectURL(new Blob([JSON.stringify(json)], { type: 'application/manifest+json' }));
       man.href = manifestUrl;
-    } else man.href = 'manifest.webmanifest?v=68';
+    } else man.href = 'manifest.webmanifest?v=69';
   }
 }
 // Read an image file, fit it into a transparent square and return a small data URL.
@@ -1149,12 +1149,17 @@ function renderTaskView() {
   // The person column of the list: who gave me the task on My Tasks, who it went to elsewhere.
   const whoKey = h === '#/tasks' ? 'created_by' : 'assigned_to';
   const whoLabel = whoKey === 'created_by' ? 'Assigned by' : 'Assigned to';
+  // Second sort, inside each person, priority or due date: open tasks by due date, then finished ones, latest first.
+  const byDue = (a, b) => (a.due_date || '9999').localeCompare(b.due_date || '9999');
+  const isDone = (t) => t.status === 'completed';
+  const thenBy = (a, b) => isDone(a) - isDone(b)
+    || (isDone(a) ? (b.completed_at || '').localeCompare(a.completed_at || '') : 0)
+    || byDue(a, b) || prioRank[a.priority] - prioRank[b.priority];
   const sorter = (a, b) => {
-    if (f.sort === 'person') return personSortName(a, whoKey).localeCompare(personSortName(b, whoKey), 'en', { sensitivity: 'base' })
-      || (a.due_date || '9999').localeCompare(b.due_date || '9999') || prioRank[a.priority] - prioRank[b.priority];
-    if (f.sort === 'priority') return prioRank[a.priority] - prioRank[b.priority] || (a.due_date || '9').localeCompare(b.due_date || '9');
+    if (f.sort === 'person') return personSortName(a, whoKey).localeCompare(personSortName(b, whoKey), 'en', { sensitivity: 'base' }) || thenBy(a, b);
+    if (f.sort === 'priority') return prioRank[a.priority] - prioRank[b.priority] || thenBy(a, b);
     if (f.sort === 'recent') return b.created_at.localeCompare(a.created_at);
-    return (a.due_date || '9999').localeCompare(b.due_date || '9999') || prioRank[a.priority] - prioRank[b.priority];
+    return byDue(a, b) || thenBy(a, b);
   };
   pool = [...pool].sort(sorter);
   const list = mode === 'repeat' ? pool : pool.filter((t) => f.status === 'all' || (f.status === 'active' ? t.status !== 'completed' : t.status === f.status));
@@ -1259,7 +1264,7 @@ function peopleView(list, pool, byWho, cardOpts) {
   const today = localToday(), sun = isoOf(addDays(mondayOf(new Date()), 6));
   const stats = [...groups].map(([pid, ts]) => {
     const all = pool.filter((t) => t[byWho] === pid), open = all.filter(isOpen);
-    return { pid, ts: [...ts].sort((a, b) => state.filter.sort !== 'due' ? 0 : (a.due_date || '9999').localeCompare(b.due_date || '9999') || prioRank[a.priority] - prioRank[b.priority]), open: open.length, over: open.filter(late).length, done: all.length - open.length };
+    return { pid, ts, open: open.length, over: open.filter(late).length, done: all.length - open.length };
   }).sort((a, b) => b.open - a.open || person(a.pid).full_name.localeCompare(person(b.pid).full_name));
   return `<div class="pgrid">${stats.map(({ pid, ts, open, over, done }) => {
     const p = person(pid), wide = openPersonId === pid && ts.length > 2;
@@ -1550,15 +1555,16 @@ function taskTable(list, whoKey, sort) {
       const head = sort === 'person' && (i === 0 || groupKey(list[i - 1]) !== groupKey(t)) ? groupRow(t) : '';
       const p = prioOf(t.priority), pl = platformOf(t.platform_id), who = person(t[whoKey]);
       const proj = projectOf(t.project_id);
+      const hasDay = t.due_date || t.status === 'completed';   // a finished task shows its day even without a due date
       const rc = remarksFor(t.id).length, blocked = openBlockers(t.id).length;
       return `${head}<tr class="lv-row ${t.status === 'completed' ? 'done' : ''}" data-id="${esc(t.id)}" tabindex="0">
         <td class="lv-n">${i + 1}</td>
         <td class="lv-title"><span class="lv-t">${esc(t.title)}</span><button type="button" class="lv-dup" data-dup="${esc(t.id)}" aria-label="Duplicate task" title="Duplicate">${icon.copy(14)}</button>${canEditTask(t) ? `<button type="button" class="lv-dup lv-del" data-card-del="${esc(t.id)}" aria-label="Delete task" title="Delete">${icon.trash(14)}</button>` : ''}
-          <span class="lv-sub">${isMeeting(t) ? `<span class="pill tone-purple">${icon.people(12)}Meeting</span>` : ''}${proj ? `<span class="pill tone-purple">${icon.plan(12)}<span class="cut">${esc(proj.name)}</span></span>` : ''}${subsPill(t)}<span class="lv-m pill tone-${p.tone}">${p.label}</span>${pl ? `<span class="lv-m lv-mp">${icon.tag(12)}${esc(pl.name)}</span>` : ''}${t.due_date ? `<span class="lv-m">${dueChip(t)}</span>` : ''}${blocked ? `<span class="lv-flag" title="Blocked">${icon.alert(12)} Blocked</span>` : ''}${rc ? `<span class="lv-rc" title="${rc} remark${rc === 1 ? '' : 's'}">${icon.chat(12)} ${rc}</span>` : ''}${t.repeat && REPEAT_SHORT[t.repeat] ? `<span class="lv-rc" title="Repeats ${esc(repeatLong(t).toLowerCase())}">${icon.repeat(12)}</span>` : ''}</span></td>
+          <span class="lv-sub">${isMeeting(t) ? `<span class="pill tone-purple">${icon.people(12)}Meeting</span>` : ''}${proj ? `<span class="pill tone-purple">${icon.plan(12)}<span class="cut">${esc(proj.name)}</span></span>` : ''}${subsPill(t)}<span class="lv-m pill tone-${p.tone}">${p.label}</span>${pl ? `<span class="lv-m lv-mp">${icon.tag(12)}${esc(pl.name)}</span>` : ''}${hasDay ? `<span class="lv-m">${dueChip(t)}</span>` : ''}${blocked ? `<span class="lv-flag" title="Blocked">${icon.alert(12)} Blocked</span>` : ''}${rc ? `<span class="lv-rc" title="${rc} remark${rc === 1 ? '' : 's'}">${icon.chat(12)} ${rc}</span>` : ''}${t.repeat && REPEAT_SHORT[t.repeat] ? `<span class="lv-rc" title="Repeats ${esc(repeatLong(t).toLowerCase())}">${icon.repeat(12)}</span>` : ''}</span></td>
         <td class="lv-plat">${pl ? `<span class="pill tone-gray"><span class="cut">${esc(pl.name)}</span></span>` : ''}</td>
         <td class="lv-pr"><span class="pill tone-${p.tone}">${p.label}</span></td>
         <td class="lv-date lv-start">${t.start_date ? esc(short(t.start_date)) : ''}</td>
-        <td class="lv-date lv-due">${t.due_date ? dueChip(t) : ''}</td>
+        <td class="lv-date lv-due">${hasDay ? dueChip(t) : ''}</td>
         <td class="lv-st">${canChangeStatus(t) ? statusSelect(t) : `<span class="pill dot tone-${statusOf(t.status).tone}">${statusOf(t.status).label}</span>`}</td>
         <td class="lv-who">${isMeeting(t) && whoKey === 'assigned_to' ? `<span class="lv-person">${avatarStack(attendeesOf(t), 3)}<span>${esc(namesLine(attendeesOf(t)) || 'No one tagged')}</span></span>` : `<span class="lv-person">${avatar(who, 'sm')}<span>${who.id === state.me.id ? 'You' : esc(who.full_name)}</span></span>`}</td>
       </tr>`;
