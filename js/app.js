@@ -220,17 +220,20 @@ const canBulkImport = () => {
 // first paint (and the sign-in page) already shows them.
 // The number after ?v= makes browsers and installed copies of the app fetch the icons again. Raise it here,
 // in index.html and in manifest.webmanifest whenever a file in icons/ changes.
-const ICON_V = '?v=63';
+const ICON_V = '?v=68';
 const DEFAULT_ICON = 'icons/icon.svg' + ICON_V;
 const DEFAULT_FAVICONS = [...document.querySelectorAll('link[rel~="icon"]')].map((l) => l.cloneNode());
 let brandValue = (() => { try { return JSON.parse(localStorage.getItem('taskflow-brand') || '{}') || {}; } catch { return {}; } })();
 const appName = () => String(brandValue.name || '').trim() || CONFIG.APP_NAME;
 const appIcon = () => brandValue.icon || DEFAULT_ICON;
 const customIcon = () => !!brandValue.icon;
-// The app icon: an admin's own image, or the built-in tick in the text colour.
+// The app icon: an admin's own image, or the built-in checklist. Its lines take the text colour around it, so they
+// are dark on light and white on dark. icons/icon.svg is the same drawing on a white tile; icons/favicon.svg is a
+// simpler one for the browser tab, which follows the browser's own light or dark theme.
+const MARK = '<g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="10.5"><g stroke="currentColor"><path stroke-linecap="butt" d="M141 202.5H43A21.5 21.5 0 0 1 21.5 181V43A21.5 21.5 0 0 1 43 21.5H181A21.5 21.5 0 0 1 202.5 43V141"/><path d="M53 64l11 10.5L91 53M53 112l11 10.5L91 101M53 160l11 10.5L91 149M123 64h48M123 112h48M123 160h16"/></g><g stroke="#7fbde7"><circle cx="187" cy="187" r="48.5"/><path d="M165 186l17 17 26-27"/></g></g>';
 const brandImg = (cls, size) => customIcon()
   ? `<img class="${cls} custom" data-brand-icon="${cls}|${size}" src="${esc(appIcon())}" alt="" width="${size}" height="${size}">`
-  : `<span class="${cls} tick" data-brand-icon="${cls}|${size}" style="width:${size}px;height:${size}px" aria-hidden="true">${I('<path d="M5 12.5l4.5 4.5L19 7.5"/>', Math.round(size * .6))}</span>`;
+  : `<svg class="${cls} builtin" data-brand-icon="${cls}|${size}" width="${size}" height="${size}" viewBox="14 14 228 228" aria-hidden="true">${MARK}</svg>`;
 let manifestUrl = null;
 function setBranding(v) {
   brandValue = v && typeof v === 'object' ? v : {};
@@ -267,7 +270,7 @@ function applyBranding() {
       };
       manifestUrl = URL.createObjectURL(new Blob([JSON.stringify(json)], { type: 'application/manifest+json' }));
       man.href = manifestUrl;
-    } else man.href = 'manifest.webmanifest?v=65';
+    } else man.href = 'manifest.webmanifest?v=68';
   }
 }
 // Read an image file, fit it into a transparent square and return a small data URL.
